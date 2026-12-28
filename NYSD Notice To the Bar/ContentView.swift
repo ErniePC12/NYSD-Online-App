@@ -1,17 +1,1246 @@
+import Foundation
 import SwiftUI
-import Playgrounds
+import WebKit
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
+    @AppStorage("isDarkModeEnabled") private var isDarkModeEnabled = false
+    @State private var hasEnteredApp = false
+    @State private var notices: [CourtPost] = []
+    @State private var lastUpdated: Date?
+    @State private var loadError: LocalizedStringResource?
+    @State private var isLoading = false
+
+    private let minimumFontScale = 0.8
+    private let maximumFontScale = 1.6
+
     var body: some View {
-        Text("Hello, world!")
-            .padding()
+        Group {
+            if hasEnteredApp {
+                TabView {
+                    NavigationStack {
+                Group {
+                    if notices.isEmpty {
+                        ContentUnavailableView {
+                            Label("Notice to the Bar", systemImage: "doc.text")
+                        } description: {
+                            if let loadError {
+                                Text(loadError)
+                            } else {
+                                Text("Loading the latest notices…")
+                            }
+                        } actions: {
+                            if loadError != nil {
+                                Button("Try Again") {
+                                    Task { await refresh() }
+                                }
+                            }
+                        }
+                    } else {
+                        List {
+                            if let loadError {
+                                Section {
+                                    Label {
+                                        Text(loadError)
+                                    } icon: {
+                                        Image(systemName: "exclamationmark.triangle")
+                                    }
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+
+                            ForEach(notices) { post in
+                                CourtPostRow(post: post, fontScale: displayFontScale)
+                            }
+                        }
+                        .listStyle(.insetGrouped)
+                        .refreshable {
+                            await refresh()
+                        }
+                    }
+                }
+                .navigationTitle("Notice to the Bar")
+                .toolbar {
+                    ReaderToolbar(
+                        displayFontScale: $displayFontScale,
+                        isDarkModeEnabled: $isDarkModeEnabled,
+                        isLoading: isLoading,
+                        refreshLabel: "Refresh notices"
+                    ) {
+                        Task { await refresh() }
+                    }
+                }
+                .safeAreaInset(edge: .bottom) {
+                    if let lastUpdated {
+                        Text("Last updated \(lastUpdated, format: .dateTime.month().day().hour().minute())")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(.bar)
+                    }
+                }
+                .task {
+                    await refresh()
+                    while !Task.isCancelled {
+                        do {
+                            try await Task.sleep(for: .seconds(900))
+                        } catch {
+                            break
+                        }
+                        await refresh()
+                    }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active, !isLoading {
+                        Task { await refresh() }
+                    }
+                }
+            }
+            .tabItem {
+                Label("Notice to the Bar", systemImage: "doc.text")
+            }
+
+            NewsEventsView(isDarkModeEnabled: $isDarkModeEnabled)
+                .tabItem {
+                    Label("News & Events", systemImage: "newspaper")
+                }
+
+            JudgesView(isDarkModeEnabled: $isDarkModeEnabled)
+                .tabItem {
+                    Label("NYSD Judges", systemImage: "person.3")
+                }
+                }
+            } else {
+                WelcomeScreen {
+                    hasEnteredApp = true
+                }
+            }
+        }
+        .preferredColorScheme(isDarkModeEnabled ? .dark : nil)
     }
+
+    private func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            notices = try await CourtPostService.fetchNotices()
+            lastUpdated = .now
+            loadError = nil
+        } catch {
+            loadError = "Couldn’t load the latest notices. Check your connection and try again."
+        }
+    }
+}
+
+private struct WelcomeScreen: View {
+    let onContinue: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 24) {
+                    Spacer(minLength: 24)
+
+                    Text("US District Court")
+                        .font(.largeTitle.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.blue)
+
+                    Image("seal-2")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(
+                            maxWidth: min(geometry.size.width * 0.68, 260),
+                            maxHeight: min(geometry.size.height * 0.42, 260)
+                        )
+                        .accessibilityLabel("United States District Court seal")
+
+                    Text("Southern District of New York")
+                        .font(.title2.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.blue)
+
+                    Spacer(minLength: 24)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: geometry.size.height)
+                .padding(.horizontal, 24)
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button(action: onContinue) {
+                    Text("Continue")
+                }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .background(.bar)
+            }
+        }
+    }
+}
+
+private struct CourtPostRow: View {
+    let post: CourtPost
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .subheadline) private var subheadlineSize = 15
+    @ScaledMetric(relativeTo: .headline) private var headlineSize = 17
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let date = post.date {
+                Text(date)
+                    .font(.system(size: subheadlineSize * CGFloat(fontScale)))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(post.title)
+                .font(.system(size: headlineSize * CGFloat(fontScale), weight: .semibold))
+
+            if let content = post.content {
+                Text(content)
+                    .font(.system(size: bodySize * CGFloat(fontScale)))
+            }
+
+            if let link = post.link {
+                let isPDF = link.pathExtension.lowercased() == "pdf"
+                NavigationLink {
+                    InAppWebView(
+                        url: link,
+                        title: post.title,
+                        shareAccessibilityLabel: "Share notice link"
+                    )
+                } label: {
+                    Label {
+                        Text(
+                            isPDF
+                                ? LocalizedStringResource("View PDF")
+                                : LocalizedStringResource("Open Related Page")
+                        )
+                    } icon: {
+                        Image(systemName: isPDF ? "doc.richtext" : "arrow.up.right.square")
+                    }
+                }
+                .font(.system(size: subheadlineSize * CGFloat(fontScale), weight: .semibold))
+                .padding(.top, 2)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+private struct NewsEventsView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
+    @Binding var isDarkModeEnabled: Bool
+    @State private var events: [CourtPost] = []
+    @State private var lastUpdated: Date?
+    @State private var loadError: LocalizedStringResource?
+    @State private var isLoading = false
+
+    private let minimumFontScale = 0.8
+    private let maximumFontScale = 1.6
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if events.isEmpty {
+                    ContentUnavailableView {
+                        Label("News & Events", systemImage: "newspaper")
+                    } description: {
+                        if let loadError {
+                            Text(loadError)
+                        } else {
+                            Text("Loading the latest news and events…")
+                        }
+                    } actions: {
+                        if loadError != nil {
+                            Button("Try Again") {
+                                Task { await refresh() }
+                            }
+                        }
+                    }
+                } else {
+                    List {
+                        if let loadError {
+                            Section {
+                                Label {
+                                    Text(loadError)
+                                } icon: {
+                                    Image(systemName: "exclamationmark.triangle")
+                                }
+                                .foregroundStyle(.orange)
+                            }
+                        }
+
+                        ForEach(events) { post in
+                            CourtPostRow(post: post, fontScale: displayFontScale)
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .refreshable {
+                        await refresh()
+                    }
+                }
+            }
+            .navigationTitle("News & Events")
+            .toolbar {
+                ReaderToolbar(
+                    displayFontScale: $displayFontScale,
+                    isDarkModeEnabled: $isDarkModeEnabled,
+                    isLoading: isLoading,
+                    refreshLabel: "Refresh news and events"
+                ) {
+                    Task { await refresh() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let lastUpdated {
+                    Text("Last updated \(lastUpdated, format: .dateTime.month().day().hour().minute())")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(.bar)
+                }
+            }
+            .task {
+                await refresh()
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .seconds(900))
+                    } catch {
+                        break
+                    }
+                    await refresh()
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active, !isLoading {
+                    Task { await refresh() }
+                }
+            }
+        }
+    }
+
+    private func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            events = try await CourtPostService.fetchNewsEvents()
+            lastUpdated = .now
+            loadError = nil
+        } catch {
+            loadError = "Couldn’t load the latest news and events. Check your connection and try again."
+        }
+    }
+}
+
+private struct JudgesView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
+    @Binding var isDarkModeEnabled: Bool
+    @State private var districtJudges: [Judge] = []
+    @State private var magistrateJudges: [Judge] = []
+    @State private var lastUpdated: Date?
+    @State private var loadError: LocalizedStringResource?
+    @State private var isLoading = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if districtJudges.isEmpty && magistrateJudges.isEmpty {
+                    ContentUnavailableView {
+                        Label("Judges", systemImage: "person.3")
+                    } description: {
+                        if let loadError {
+                            Text(loadError)
+                        } else {
+                            Text("Loading the judge listings…")
+                        }
+                    } actions: {
+                        if loadError != nil {
+                            Button("Try Again") {
+                                Task { await refresh() }
+                            }
+                        }
+                    }
+                } else {
+                    List {
+                        if let loadError {
+                            Section {
+                                Label {
+                                    Text(loadError)
+                                } icon: {
+                                    Image(systemName: "exclamationmark.triangle")
+                                }
+                                .foregroundStyle(.orange)
+                            }
+                        }
+
+                        Section("District Judges") {
+                            ForEach(districtJudges) { judge in
+                                JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                            }
+                        }
+
+                        Section("Magistrate Judges") {
+                            ForEach(magistrateJudges) { judge in
+                                JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .refreshable {
+                        await refresh()
+                    }
+                }
+            }
+            .navigationTitle("NYSD Judges")
+            .toolbar {
+                ReaderToolbar(
+                    displayFontScale: $displayFontScale,
+                    isDarkModeEnabled: $isDarkModeEnabled,
+                    isLoading: isLoading,
+                    refreshLabel: "Refresh judges"
+                ) {
+                    Task { await refresh() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let lastUpdated {
+                    Text("Last updated \(lastUpdated, format: .dateTime.month().day().hour().minute())")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(.bar)
+                }
+            }
+            .task {
+                await refresh()
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .seconds(900))
+                    } catch {
+                        break
+                    }
+                    await refresh()
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active, !isLoading {
+                    Task { await refresh() }
+                }
+            }
+        }
+    }
+
+    private func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let judges = try await CourtPostService.fetchJudges()
+            districtJudges = judges.district
+            magistrateJudges = judges.magistrate
+            lastUpdated = .now
+            loadError = nil
+        } catch {
+            loadError = "Couldn’t load the judge listings. Check your connection and try again."
+        }
+    }
+}
+
+private struct JudgeNameRow: View {
+    let judge: Judge
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17
+
+    var body: some View {
+        NavigationLink {
+            JudgeDetailView(judge: judge)
+        } label: {
+            Text(judge.name)
+                .font(.system(size: bodySize * CGFloat(fontScale)))
+        }
+    }
+}
+
+private struct JudgeDetailView: View {
+    let judge: Judge
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
+    @AppStorage("isDarkModeEnabled") private var isDarkModeEnabled = false
+    @State private var profile: JudgeProfile?
+    @State private var loadError: LocalizedStringResource?
+    @State private var isLoading = false
+
+    var body: some View {
+        Group {
+            if let profile {
+                List {
+                    JudgeProfileHeaderSection(
+                        name: judge.name,
+                        position: profile.position,
+                        fontScale: displayFontScale
+                    )
+
+                    if let loadError {
+                        Section {
+                            Label {
+                                Text(loadError)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle")
+                            }
+                            .foregroundStyle(.orange)
+
+                            Button("Try Again") {
+                                Task { await refresh() }
+                            }
+                        }
+                    }
+
+                    JudgeProfileSummarySection(
+                        courthouseAddress: profile.courthouseAddress,
+                        fontScale: displayFontScale
+                    )
+
+                    if !profile.facts.isEmpty {
+                        JudgeProfileFactsSection(
+                            facts: profile.facts,
+                            fontScale: displayFontScale
+                        )
+                    }
+
+                    if !profile.documents.isEmpty {
+                        JudgeDocumentsSection(
+                            documents: profile.documents,
+                            fontScale: displayFontScale
+                        )
+                    }
+                }
+                .listStyle(.insetGrouped)
+                .refreshable {
+                    await refresh()
+                }
+            } else if let loadError {
+                ContentUnavailableView {
+                    Label("Judge Information Unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
+                } description: {
+                    Text(loadError)
+                } actions: {
+                    Button("Try Again") {
+                        Task { await refresh() }
+                    }
+                }
+            } else {
+                ProgressView("Loading judge information…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("< Back to Listing") {
+                    dismiss()
+                }
+            }
+
+            ReaderToolbar(
+                displayFontScale: $displayFontScale,
+                isDarkModeEnabled: $isDarkModeEnabled,
+                isLoading: isLoading,
+                refreshLabel: "Refresh judge information"
+            ) {
+                Task { await refresh() }
+            }
+        }
+        .task {
+            await refresh()
+        }
+    }
+
+    private func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            profile = try await CourtPostService.fetchJudgeProfile(for: judge)
+            loadError = nil
+        } catch {
+            loadError = "Couldn’t load this judge’s information. Check your connection and try again."
+        }
+    }
+}
+
+private struct JudgeProfileHeaderSection: View {
+    let name: String
+    let position: String?
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .title) private var titleSize = 28
+    @ScaledMetric(relativeTo: .headline) private var positionSize = 17
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                if let position {
+                    Text(position)
+                        .font(.system(size: positionSize * CGFloat(fontScale), weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                Text(name)
+                    .font(.system(size: titleSize * CGFloat(fontScale), weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 8)
+        }
+    }
+}
+
+private struct JudgeProfileSummarySection: View {
+    let courthouseAddress: String?
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17
+
+    var body: some View {
+        if let courthouseAddress {
+            Section("Courthouse") {
+                Text(courthouseAddress)
+                    .font(.system(size: bodySize * CGFloat(fontScale)))
+                    .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+private struct JudgeProfileFactsSection: View {
+    let facts: [JudgeProfileFact]
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17
+
+    var body: some View {
+        Section("Chambers Information") {
+            ForEach(facts) { fact in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(fact.label)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text(fact.value)
+                        .font(.system(size: bodySize * CGFloat(fontScale)))
+                        .textSelection(.enabled)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+private struct JudgeDocumentsSection: View {
+    let documents: [JudgeDocument]
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17
+
+    var body: some View {
+        Section("Judge's Rules & Practices") {
+            ForEach(documents) { document in
+                NavigationLink {
+                    InAppWebView(
+                        url: document.url,
+                        title: document.title,
+                        shareAccessibilityLabel: "Share document"
+                    )
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let date = document.date {
+                            Text(date)
+                                .font(.system(size: bodySize * CGFloat(fontScale) * 0.85))
+                                .foregroundStyle(.red)
+                        }
+
+                        Text(document.title)
+                            .font(.system(size: bodySize * CGFloat(fontScale), weight: .semibold))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct InAppWebView: View {
+    let url: URL
+    let title: String
+    let shareAccessibilityLabel: LocalizedStringResource
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        CourtDocumentWebView(url: url)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden()
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") {
+                        dismiss()
+                    }
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel(Text(shareAccessibilityLabel))
+                }
+            }
+    }
+}
+
+private struct CourtDocumentWebView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let webView = WKWebView()
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+private struct ReaderToolbar: ToolbarContent {
+    @Binding var displayFontScale: Double
+    @Binding var isDarkModeEnabled: Bool
+    let isLoading: Bool
+    let refreshLabel: LocalizedStringResource
+    let onRefresh: () -> Void
+
+    private let minimumFontScale = 0.8
+    private let maximumFontScale = 1.6
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                displayFontScale = max(minimumFontScale, displayFontScale - 0.1)
+            } label: {
+                Image(systemName: "textformat.size.smaller")
+            }
+            .disabled(displayFontScale <= minimumFontScale)
+            .accessibilityLabel("Decrease text size")
+
+            Button {
+                displayFontScale = min(maximumFontScale, displayFontScale + 0.1)
+            } label: {
+                Image(systemName: "textformat.size.larger")
+            }
+            .disabled(displayFontScale >= maximumFontScale)
+            .accessibilityLabel("Increase text size")
+
+            Button {
+                isDarkModeEnabled.toggle()
+            } label: {
+                Image(systemName: isDarkModeEnabled ? "sun.max.fill" : "moon.stars.fill")
+            }
+            .accessibilityLabel(
+                isDarkModeEnabled ? "Use System Appearance" : "Turn On Dark Mode"
+            )
+
+            Button(action: onRefresh) {
+                if isLoading {
+                    ProgressView()
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .disabled(isLoading)
+            .accessibilityLabel(Text(refreshLabel))
+        }
+    }
+}
+
+private struct CourtPost: Identifiable, Sendable {
+    let date: String?
+    let title: String
+    let content: String?
+    let link: URL?
+
+    var id: String {
+        "\(date ?? "")|\(title)|\(link?.absoluteString ?? "")"
+    }
+}
+
+private struct Judge: Identifiable, Sendable {
+    let name: String
+    let profileURL: URL
+
+    var id: String { name }
+
+    var lastName: String {
+        let nameParts = name.split(separator: " ")
+        let suffixes: Set<String> = ["jr.", "sr.", "ii", "iii", "iv"]
+        let lastPart = nameParts.last?.lowercased() ?? ""
+        let surnameIndex = suffixes.contains(lastPart) ? nameParts.count - 2 : nameParts.count - 1
+        return nameParts.indices.contains(surnameIndex) ? String(nameParts[surnameIndex]) : name
+    }
+}
+
+private struct JudgeProfile: Sendable {
+    let position: String?
+    let courthouseAddress: String?
+    let facts: [JudgeProfileFact]
+    let documents: [JudgeDocument]
+}
+
+private struct JudgeProfileFact: Identifiable, Sendable {
+    let label: String
+    let value: String
+
+    var id: String { "\(label)|\(value)" }
+}
+
+private struct JudgeDocument: Identifiable, Sendable {
+    let date: String?
+    let title: String
+    let url: URL
+
+    var id: URL { url }
+}
+
+private enum CourtPostService {
+    private static let noticePageAddress = "https://nysd.uscourts.gov/notice-to-the-bar"
+    private static let newsPageAddress = "https://nysd.uscourts.gov/about/news-and-events"
+    private static let districtJudgesPageAddress = "https://nysd.uscourts.gov/judges/district-judges"
+    private static let magistrateJudgesPageAddress = "https://nysd.uscourts.gov/judges/magistrate-judges"
+    private static let judgeLinkPattern =
+        #"<a\b[^>]*href\s*=\s*["']((?:https?://[^"']*)?/hon-[^"']*)["'][^>]*>(.*?)</a\s*>"#
+    private static let documentLinkPattern =
+        #"<a\b(?=[^>]*\brel\s*=\s*["'][^"']*\bnofollow\b[^"']*["'])[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a\s*>((?:\s*[-–—]\s*[^<\r\n]+)?)"#
+    private static let rowPattern =
+        #"<div\b[^>]*class\s*=\s*["'][^"']*\bfaq-row\b[^"']*["'][^>]*>(.*?)</div\s*>"#
+    private static let headingPattern = #"<h3\b[^>]*>(.*?)</h3\s*>"#
+    private static let actionLinkPattern =
+        #"<a\b(?=[^>]*\brel\s*=\s*["'][^"']*\bnofollow\b[^"']*["'])[^>]*>.*?</a\s*>"#
+    private static let actionHrefPattern =
+        #"<a\b(?=[^>]*\brel\s*=\s*["'][^"']*\bnofollow\b[^"']*["'])[^>]*href\s*=\s*["']([^"']+)["'][^>]*>.*?</a\s*>"#
+
+    static func fetchNotices() async throws -> [CourtPost] {
+        let pageURL = try makeURL(noticePageAddress)
+        let html = try await fetchHTML(from: pageURL)
+        return try parseNotices(from: html, baseURL: pageURL)
+    }
+
+    static func fetchNewsEvents() async throws -> [CourtPost] {
+        let pageURL = try makeURL(newsPageAddress)
+        let html = try await fetchHTML(from: pageURL)
+        return try parseNewsEvents(from: html, baseURL: pageURL)
+    }
+
+    static func fetchJudges() async throws -> (district: [Judge], magistrate: [Judge]) {
+        let districtURL = try makeURL(districtJudgesPageAddress)
+        let magistrateURL = try makeURL(magistrateJudgesPageAddress)
+        async let districtPage = fetchHTML(from: districtURL)
+        async let magistratePage = fetchHTML(from: magistrateURL)
+
+        let district = try parseJudges(from: await districtPage, baseURL: districtURL)
+        let magistrate = try parseJudges(from: await magistratePage, baseURL: magistrateURL)
+        return (sortJudges(district), sortJudges(magistrate))
+    }
+
+    static func fetchJudgeProfile(for judge: Judge) async throws -> JudgeProfile {
+        let html = try await fetchHTML(from: judge.profileURL)
+        return try parseJudgeProfile(from: html, baseURL: judge.profileURL)
+    }
+
+    private static func parseJudges(from html: String, baseURL: URL) throws -> [Judge] {
+        let hrefs = try captures(of: judgeLinkPattern, in: html, group: 1)
+        let rawNames = try captures(of: judgeLinkPattern, in: html, group: 2)
+        guard !rawNames.isEmpty, rawNames.count == hrefs.count else {
+            throw JudgeParsingError.noJudgesFound
+        }
+
+        return try zip(hrefs, rawNames).map { href, rawName in
+            var name = try plainText(from: rawName)
+            if name.hasPrefix("Hon. ") {
+                name.removeFirst("Hon. ".count)
+            }
+            let designation = " Circuit Judge Sitting by Designation"
+            if name.hasSuffix(designation) {
+                name.removeLast(designation.count)
+            }
+            let decodedHref = try decodeEntities(in: href)
+            guard !name.isEmpty,
+                  let profileURL = URL(string: decodedHref, relativeTo: baseURL)?.absoluteURL else {
+                throw JudgeParsingError.malformedJudge
+            }
+            return Judge(name: name, profileURL: profileURL)
+        }
+    }
+
+    private static func parseJudgeProfile(from html: String, baseURL: URL) throws -> JudgeProfile {
+        let positionHTML = try firstCapture(
+            of: #"<span\b[^>]*class\s*=\s*["'][^"']*\bintro\b[^"']*["'][^>]*>(.*?)</span\s*>"#,
+            in: html
+        )
+        let addressHTML = try firstCapture(
+            of: #"<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bjudge-detail-left\b[^"']*["'])[^>]*>\s*<p\b[^>]*>(.*?)</p\s*>"#,
+            in: html
+        )
+        let informationHTML = try firstCapture(
+            of: #"<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bcourthouse-info\b[^"']*["'])[^>]*>(.*?)</div\s*>"#,
+            in: html
+        ) ?? ""
+
+        let rawLabels = try captures(
+            of: #"<strong\b[^>]*>(.*?)</strong\s*>(.*?)(?:<br\b[^>]*>|</div\s*>)"#,
+            in: informationHTML,
+            group: 1
+        )
+        let rawValues = try captures(
+            of: #"<strong\b[^>]*>(.*?)</strong\s*>(.*?)(?:<br\b[^>]*>|</div\s*>)"#,
+            in: informationHTML,
+            group: 2
+        )
+        var facts: [JudgeProfileFact] = []
+        for (rawLabel, rawValue) in zip(rawLabels, rawValues) {
+            let label = try plainText(from: rawLabel).trimmingCharacters(in: CharacterSet(charactersIn: ": "))
+            let value = try plainText(from: rawValue)
+            if !label.isEmpty, !value.isEmpty {
+                facts.append(JudgeProfileFact(label: label, value: value))
+            }
+        }
+
+        let linkHrefs = try captures(of: documentLinkPattern, in: html, group: 1)
+        let linkTitles = try captures(of: documentLinkPattern, in: html, group: 2)
+        let linkDates = try captures(of: documentLinkPattern, in: html, group: 3)
+        var documents: [JudgeDocument] = []
+        for ((href, rawTitle), rawDate) in zip(zip(linkHrefs, linkTitles), linkDates) {
+            let decodedHref = try decodeEntities(in: href)
+            guard let url = URL(string: decodedHref, relativeTo: baseURL)?.absoluteURL else {
+                throw JudgeParsingError.invalidProfileLink
+            }
+            guard !url.pathExtension.isEmpty || url.path.lowercased().contains("/sites/default/files/") else {
+                continue
+            }
+            let title = try plainText(from: rawTitle)
+            let cleanedDate = try plainText(from: rawDate)
+                .trimmingCharacters(in: CharacterSet(charactersIn: " -–—"))
+            if !title.isEmpty {
+                documents.append(JudgeDocument(
+                    date: cleanedDate.isEmpty ? nil : cleanedDate,
+                    title: title,
+                    url: url
+                ))
+            }
+        }
+
+        let profile = JudgeProfile(
+            position: try positionHTML.map { try plainText(from: $0) },
+            courthouseAddress: try addressHTML.map { try plainTextPreservingLineBreaks(from: $0) },
+            facts: facts,
+            documents: documents
+        )
+        guard profile.position != nil || profile.courthouseAddress != nil || !facts.isEmpty || !documents.isEmpty else {
+            throw JudgeParsingError.noProfileInformation
+        }
+        return profile
+    }
+
+    private static func sortJudges(_ judges: [Judge]) -> [Judge] {
+        judges.sorted {
+            let lastNameComparison = $0.lastName.localizedStandardCompare($1.lastName)
+            if lastNameComparison == .orderedSame {
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+            return lastNameComparison == .orderedAscending
+        }
+    }
+
+    private static func makeURL(_ address: String) throws -> URL {
+        guard let url = URL(string: address) else {
+            throw URLError(.badURL)
+        }
+        return url
+    }
+
+    private static func fetchHTML(from url: URL) async throws -> String {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        request.setValue("text/html", forHTTPHeaderField: "Accept")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let response = response as? HTTPURLResponse,
+              (200...299).contains(response.statusCode),
+              let html = String(data: data, encoding: .utf8) else {
+            throw URLError(.badServerResponse)
+        }
+
+        return html
+    }
+
+    private static func parseNotices(from html: String, baseURL: URL) throws -> [CourtPost] {
+        let rows = try captures(of: rowPattern, in: html)
+        guard !rows.isEmpty else {
+            throw CourtPostParsingError.noPostsFound
+        }
+
+        return try rows.map { row in
+            guard let date = try firstCapture(of: #"<strong\b[^>]*>(.*?)</strong\s*>"#, in: row),
+                  let title = try firstCapture(of: headingPattern, in: row) else {
+                throw CourtPostParsingError.malformedPost
+            }
+
+            return try makePost(
+                dateHTML: date,
+                titleHTML: title,
+                row: row,
+                baseURL: baseURL,
+                titleHeadingIndex: 0
+            )
+        }
+    }
+
+    private static func parseNewsEvents(from html: String, baseURL: URL) throws -> [CourtPost] {
+        let rows = try captures(of: rowPattern, in: html)
+        guard !rows.isEmpty else {
+            throw CourtPostParsingError.noPostsFound
+        }
+
+        return try rows.map { row in
+            let headings = try captures(of: headingPattern, in: row)
+            guard !headings.isEmpty else {
+                throw CourtPostParsingError.malformedPost
+            }
+
+            let dateHTML = headings.count >= 2 ? headings[0] : nil
+            let titleHTML = headings.count >= 2 ? headings[1] : headings[0]
+            let titleHeadingIndex = headings.count >= 2 ? 1 : 0
+
+            return try makePost(
+                dateHTML: dateHTML,
+                titleHTML: titleHTML,
+                row: row,
+                baseURL: baseURL,
+                titleHeadingIndex: titleHeadingIndex
+            )
+        }
+    }
+
+    private static func makePost(
+        dateHTML: String?,
+        titleHTML: String,
+        row: String,
+        baseURL: URL,
+        titleHeadingIndex: Int
+    ) throws -> CourtPost {
+        let date = try dateHTML
+            .map { try plainText(from: $0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let title = try plainText(from: titleHTML)
+        guard !title.isEmpty else {
+            throw CourtPostParsingError.malformedPost
+        }
+
+        let descriptionHTML = try content(afterHeadingAt: titleHeadingIndex, in: row)
+        let contentWithoutActionLink = try replacingMatches(
+            of: actionLinkPattern,
+            in: descriptionHTML,
+            with: ""
+        )
+        let description = try plainText(from: contentWithoutActionLink)
+        let content = description.isEmpty || description == title ? nil : description
+
+        let actionHref = try firstCapture(of: actionHrefPattern, in: row)
+        let linkHTML: String?
+        if let actionHref {
+            linkHTML = actionHref
+        } else {
+            linkHTML = try firstCapture(
+                of: #"<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>.*?</a\s*>"#,
+                in: row
+            )
+        }
+
+        let link: URL?
+        if let linkHTML {
+            let href = try decodeEntities(in: linkHTML)
+            guard let resolvedURL = URL(string: href, relativeTo: baseURL)?.absoluteURL else {
+                throw CourtPostParsingError.invalidLink
+            }
+            link = resolvedURL
+        } else {
+            link = nil
+        }
+
+        return CourtPost(date: date, title: title, content: content, link: link)
+    }
+
+    private static func content(afterHeadingAt index: Int, in row: String) throws -> String {
+        let expression = try NSRegularExpression(
+            pattern: #"<h3\b[^>]*>.*?</h3\s*>"#,
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        )
+        let range = NSRange(row.startIndex..., in: row)
+        let matches = expression.matches(in: row, range: range)
+        guard matches.indices.contains(index),
+              let headingRange = Range(matches[index].range, in: row) else {
+            throw CourtPostParsingError.malformedPost
+        }
+        return String(row[headingRange.upperBound...])
+    }
+
+    private static func plainText(from html: String) throws -> String {
+        let withoutTags = try replacingMatches(of: #"<[^>]+>"#, in: html, with: " ")
+        return try decodeEntities(in: withoutTags)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    private static func plainTextPreservingLineBreaks(from html: String) throws -> String {
+        let withLineBreaks = try replacingMatches(of: #"<br\b[^>]*>"#, in: html, with: "\n")
+        let withoutTags = try replacingMatches(of: #"<[^>]+>"#, in: withLineBreaks, with: "")
+        return try decodeEntities(in: withoutTags)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    private static func captures(
+        of pattern: String,
+        in string: String,
+        group: Int = 1
+    ) throws -> [String] {
+        let expression = try NSRegularExpression(
+            pattern: pattern,
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        )
+        let range = NSRange(string.startIndex..., in: string)
+        return expression.matches(in: string, range: range).compactMap { match in
+            guard match.numberOfRanges > group,
+                  let captureRange = Range(match.range(at: group), in: string) else {
+                return nil
+            }
+            return String(string[captureRange])
+        }
+    }
+
+    private static func firstCapture(
+        of pattern: String,
+        in string: String,
+        group: Int = 1
+    ) throws -> String? {
+        let expression = try NSRegularExpression(
+            pattern: pattern,
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        )
+        let range = NSRange(string.startIndex..., in: string)
+        guard let match = expression.firstMatch(in: string, range: range),
+              let captureRange = Range(match.range(at: group), in: string) else {
+            return nil
+        }
+        return String(string[captureRange])
+    }
+
+    private static func replacingMatches(
+        of pattern: String,
+        in string: String,
+        with replacement: String
+    ) throws -> String {
+        let expression = try NSRegularExpression(
+            pattern: pattern,
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        )
+        let range = NSRange(string.startIndex..., in: string)
+        return expression.stringByReplacingMatches(
+            in: string,
+            range: range,
+            withTemplate: replacement
+        )
+    }
+
+    private static func decodeEntities(in string: String) throws -> String {
+        let expression = try NSRegularExpression(
+            pattern: #"&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);"#,
+            options: .caseInsensitive
+        )
+        let range = NSRange(string.startIndex..., in: string)
+        let matches = expression.matches(in: string, range: range)
+        let namedEntities: [String: String] = [
+            "amp": "&", "apos": "'", "bull": "•", "copy": "©",
+            "gt": ">", "hellip": "…", "ldquo": "“", "lsquo": "‘",
+            "lt": "<", "mdash": "—", "nbsp": " ", "ndash": "–",
+            "quot": "\"", "rdquo": "”", "reg": "®", "rsquo": "’",
+            "sect": "§", "trade": "™"
+        ]
+
+        var result = ""
+        var lastIndex = string.startIndex
+        for match in matches {
+            guard let matchRange = Range(match.range, in: string),
+                  let entityRange = Range(match.range(at: 1), in: string) else {
+                continue
+            }
+            result += string[lastIndex..<matchRange.lowerBound]
+            let entity = String(string[entityRange])
+            if entity.hasPrefix("#x") || entity.hasPrefix("#X") {
+                let digits = entity.dropFirst(2)
+                if let value = UInt32(digits, radix: 16), let scalar = UnicodeScalar(value) {
+                    result.unicodeScalars.append(scalar)
+                } else {
+                    result += String(string[matchRange])
+                }
+            } else if entity.hasPrefix("#") {
+                let digits = entity.dropFirst()
+                if let value = UInt32(digits), let scalar = UnicodeScalar(value) {
+                    result.unicodeScalars.append(scalar)
+                } else {
+                    result += String(string[matchRange])
+                }
+            } else if let decoded = namedEntities[entity.lowercased()] {
+                result += decoded
+            } else {
+                result += String(string[matchRange])
+            }
+            lastIndex = matchRange.upperBound
+        }
+        result += string[lastIndex...]
+        return result
+    }
+}
+
+private enum CourtPostParsingError: Error {
+    case noPostsFound
+    case malformedPost
+    case invalidLink
+}
+
+private enum JudgeParsingError: Error {
+    case noJudgesFound
+    case malformedJudge
+    case invalidProfileLink
+    case noProfileInformation
 }
 
 #Preview {
     ContentView()
-}
-
-#Playground {
-    _ = 1 + 2
 }
