@@ -6,7 +6,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
     @AppStorage("isDarkModeEnabled") private var isDarkModeEnabled = false
-    @State private var hasEnteredApp = false
+    @State private var isPreloadingListings = false
+    @State private var preloadFailureCount = 0
     @State private var notices: [CourtPost] = []
     @State private var lastUpdated: Date?
     @State private var loadError: LocalizedStringResource?
@@ -16,10 +17,16 @@ struct ContentView: View {
     private let maximumFontScale = 1.6
 
     var body: some View {
-        Group {
-            if hasEnteredApp {
-                TabView {
-                    NavigationStack {
+        TabView {
+            WelcomeScreen(
+                isPreloadingListings: isPreloadingListings,
+                preloadFailureCount: preloadFailureCount
+            )
+                .tabItem {
+                    Label("Home", systemImage: "building.columns")
+                }
+
+            NavigationStack {
                 Group {
                     if notices.isEmpty {
                         ContentUnavailableView {
@@ -111,12 +118,11 @@ struct ContentView: View {
                 .tabItem {
                     Label("NYSD Judges", systemImage: "person.3")
                 }
-                }
-            } else {
-                WelcomeScreen {
-                    hasEnteredApp = true
-                }
-            }
+        }
+        .task {
+            isPreloadingListings = true
+            preloadFailureCount = await CourtPostService.preloadListings()
+            isPreloadingListings = false
         }
         .preferredColorScheme(isDarkModeEnabled ? .dark : nil)
     }
@@ -137,7 +143,8 @@ struct ContentView: View {
 }
 
 private struct WelcomeScreen: View {
-    let onContinue: () -> Void
+    let isPreloadingListings: Bool
+    let preloadFailureCount: Int
 
     var body: some View {
         GeometryReader { geometry in
@@ -164,21 +171,21 @@ private struct WelcomeScreen: View {
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.blue)
 
+                    if isPreloadingListings {
+                        ProgressView("Loading court pages…")
+                            .font(.footnote)
+                    } else if preloadFailureCount > 0 {
+                        Text("Some pages couldn’t refresh. Cached data will be used when available.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+
                     Spacer(minLength: 24)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: geometry.size.height)
                 .padding(.horizontal, 24)
-            }
-            .safeAreaInset(edge: .bottom) {
-                Button(action: onContinue) {
-                    Text("Continue")
-                }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
-                .background(.bar)
             }
         }
     }
@@ -825,7 +832,62 @@ private struct JudgeDocument: Identifiable, Sendable {
     var id: URL { url }
 }
 
+private actor HTMLPageCache {
+    private struct Entry: Codable {
+        let html: String
+        let fetchedAt: Date
+    }
+
+    private let validityDuration: TimeInterval = 5 * 60
+    private var entries: [URL: Entry] = [:]
+
+    func html(for url: URL, allowingStale: Bool = false) throws -> String? {
+        let entry: Entry
+        if let memoryEntry = entries[url] {
+            entry = memoryEntry
+        } else {
+            let fileURL = try cacheFileURL(for: url)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+            let data = try Data(contentsOf: fileURL)
+            entry = try JSONDecoder().decode(Entry.self, from: data)
+            entries[url] = entry
+        }
+
+        let isFresh = Date().timeIntervalSince(entry.fetchedAt) < validityDuration
+        return isFresh || allowingStale ? entry.html : nil
+    }
+
+    func store(_ html: String, for url: URL) throws {
+        let entry = Entry(html: html, fetchedAt: .now)
+        let fileURL = try cacheFileURL(for: url)
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let data = try JSONEncoder().encode(entry)
+        try data.write(to: fileURL, options: .atomic)
+        entries[url] = entry
+    }
+
+    private func cacheFileURL(for url: URL) throws -> URL {
+        guard let cacheDirectory = FileManager.default.urls(
+            for: .cachesDirectory,
+            in: .userDomainMask
+        ).first else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let filename = Data(url.absoluteString.utf8)
+            .base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-")
+        return cacheDirectory
+            .appendingPathComponent("CourtPageCache", isDirectory: true)
+            .appendingPathComponent(filename)
+    }
+}
+
 private enum CourtPostService {
+    private static let pageCache = HTMLPageCache()
     private static let noticePageAddress = "https://nysd.uscourts.gov/notice-to-the-bar"
     private static let newsPageAddress = "https://nysd.uscourts.gov/about/news-and-events"
     private static let districtJudgesPageAddress = "https://nysd.uscourts.gov/judges/district-judges"
@@ -842,27 +904,45 @@ private enum CourtPostService {
     private static let actionHrefPattern =
         #"<a\b(?=[^>]*\brel\s*=\s*["'][^"']*\bnofollow\b[^"']*["'])[^>]*href\s*=\s*["']([^"']+)["'][^>]*>.*?</a\s*>"#
 
-    static func fetchNotices() async throws -> [CourtPost] {
+    static func fetchNotices(forceRefresh: Bool = false) async throws -> [CourtPost] {
         let pageURL = try makeURL(noticePageAddress)
-        let html = try await fetchHTML(from: pageURL)
+        let html = try await fetchHTML(from: pageURL, forceRefresh: forceRefresh)
         return try parseNotices(from: html, baseURL: pageURL)
     }
 
-    static func fetchNewsEvents() async throws -> [CourtPost] {
+    static func fetchNewsEvents(forceRefresh: Bool = false) async throws -> [CourtPost] {
         let pageURL = try makeURL(newsPageAddress)
-        let html = try await fetchHTML(from: pageURL)
+        let html = try await fetchHTML(from: pageURL, forceRefresh: forceRefresh)
         return try parseNewsEvents(from: html, baseURL: pageURL)
     }
 
-    static func fetchJudges() async throws -> (district: [Judge], magistrate: [Judge]) {
+    static func fetchJudges(forceRefresh: Bool = false) async throws -> (district: [Judge], magistrate: [Judge]) {
         let districtURL = try makeURL(districtJudgesPageAddress)
         let magistrateURL = try makeURL(magistrateJudgesPageAddress)
-        async let districtPage = fetchHTML(from: districtURL)
-        async let magistratePage = fetchHTML(from: magistrateURL)
+        async let districtPage = fetchHTML(from: districtURL, forceRefresh: forceRefresh)
+        async let magistratePage = fetchHTML(from: magistrateURL, forceRefresh: forceRefresh)
 
         let district = try parseJudges(from: await districtPage, baseURL: districtURL)
         let magistrate = try parseJudges(from: await magistratePage, baseURL: magistrateURL)
         return (sortJudges(district), sortJudges(magistrate))
+    }
+
+    static func preloadListings() async -> Int {
+        async let noticeSucceeded = preload { try await fetchNotices(forceRefresh: true) }
+        async let newsSucceeded = preload { try await fetchNewsEvents(forceRefresh: true) }
+        async let judgesSucceeded = preload { try await fetchJudges(forceRefresh: true) }
+
+        let results = await [noticeSucceeded, newsSucceeded, judgesSucceeded]
+        return results.filter { !$0 }.count
+    }
+
+    private static func preload<T: Sendable>(_ operation: () async throws -> T) async -> Bool {
+        do {
+            _ = try await operation()
+            return true
+        } catch {
+            return false
+        }
     }
 
     static func fetchJudgeProfile(for judge: Judge) async throws -> JudgeProfile {
@@ -981,18 +1061,33 @@ private enum CourtPostService {
         return url
     }
 
-    private static func fetchHTML(from url: URL) async throws -> String {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        request.setValue("text/html", forHTTPHeaderField: "Accept")
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse,
-              (200...299).contains(response.statusCode),
-              let html = String(data: data, encoding: .utf8) else {
-            throw URLError(.badServerResponse)
+    private static func fetchHTML(from url: URL, forceRefresh: Bool = false) async throws -> String {
+        if !forceRefresh, let cachedHTML = try await pageCache.html(for: url) {
+            return cachedHTML
         }
 
+        let html: String
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 30
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("text/html", forHTTPHeaderField: "Accept")
+
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let response = response as? HTTPURLResponse,
+                  (200...299).contains(response.statusCode),
+                  let responseHTML = String(data: data, encoding: .utf8) else {
+                throw URLError(.badServerResponse)
+            }
+            html = responseHTML
+        } catch {
+            if let cachedHTML = try await pageCache.html(for: url, allowingStale: true) {
+                return cachedHTML
+            }
+            throw error
+        }
+
+        try await pageCache.store(html, for: url)
         return html
     }
 
