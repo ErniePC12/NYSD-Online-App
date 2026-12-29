@@ -119,6 +119,12 @@ struct ContentView: View {
                 .tabItem {
                     Label("NYSD Judges", systemImage: "person.3")
                 }
+
+            RulesView(isDarkModeEnabled: $isDarkModeEnabled)
+                .tabItem {
+                    Label("Rules", systemImage: "book.closed")
+                }
+
         }
         .task {
             isPreloadingListings = true
@@ -847,7 +853,7 @@ private struct JudgeDocumentsSection: View {
     }
 }
 
-private struct InAppWebView: View {
+struct InAppWebView: View {
     let url: URL
     let title: String
     let shareAccessibilityLabel: LocalizedStringResource
@@ -888,7 +894,7 @@ private struct CourtDocumentWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-private struct ReaderToolbar: ToolbarContent {
+struct ReaderToolbar: ToolbarContent {
     @Binding var displayFontScale: Double
     @Binding var isDarkModeEnabled: Bool
     let isLoading: Bool
@@ -986,6 +992,20 @@ private struct JudgeDocument: Identifiable, Sendable {
     var id: URL { url }
 }
 
+struct CourtRule: Identifiable, Sendable {
+    let title: String
+    let effectiveDate: String?
+    let url: URL
+
+    var id: URL { url }
+}
+
+enum CourtRulesService {
+    static func fetchRules(forceRefresh: Bool = false) async throws -> (local: [CourtRule], ecf: [CourtRule]) {
+        try await CourtPostService.fetchRules(forceRefresh: forceRefresh)
+    }
+}
+
 private actor HTMLPageCache {
     private struct Entry: Codable {
         let html: String
@@ -1046,6 +1066,13 @@ private enum CourtPostService {
     private static let newsPageAddress = "https://nysd.uscourts.gov/about/news-and-events"
     private static let districtJudgesPageAddress = "https://nysd.uscourts.gov/judges/district-judges"
     private static let magistrateJudgesPageAddress = "https://nysd.uscourts.gov/judges/magistrate-judges"
+    private static let localRulesPageAddress = "https://nysd.uscourts.gov/rules"
+    private static let ecfRulesPageAddress = "https://nysd.uscourts.gov/rules/ecf-related-instructions"
+    private static let rulesBodyPattern =
+        #"<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bfield--name-body\b[^"']*["'])[^>]*>(.*?)</div\s*>"#
+    private static let rulesListItemPattern = #"<li\b[^>]*>(.*?)</li\s*>"#
+    private static let rulesAnchorPattern =
+        #"<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a\s*>"#
     private static let judgeLinkPattern =
         #"<a\b[^>]*href\s*=\s*["']((?:https?://[^"']*)?/hon-[^"']*)["'][^>]*>(.*?)</a\s*>"#
     private static let documentLinkPattern =
@@ -1081,12 +1108,24 @@ private enum CourtPostService {
         return (sortJudges(district), sortJudges(magistrate))
     }
 
+    static func fetchRules(forceRefresh: Bool = false) async throws -> (local: [CourtRule], ecf: [CourtRule]) {
+        let localURL = try makeURL(localRulesPageAddress)
+        let ecfURL = try makeURL(ecfRulesPageAddress)
+        async let localPage = fetchHTML(from: localURL, forceRefresh: forceRefresh)
+        async let ecfPage = fetchHTML(from: ecfURL, forceRefresh: forceRefresh)
+
+        let local = try parseRules(from: await localPage, baseURL: localURL)
+        let ecf = try parseRules(from: await ecfPage, baseURL: ecfURL)
+        return (local, ecf)
+    }
+
     static func preloadListings() async -> Int {
         async let noticeSucceeded = preload { try await fetchNotices(forceRefresh: true) }
         async let newsSucceeded = preload { try await fetchNewsEvents(forceRefresh: true) }
         async let judgesSucceeded = preload { try await fetchJudges(forceRefresh: true) }
+        async let rulesSucceeded = preload { try await fetchRules(forceRefresh: true) }
 
-        let results = await [noticeSucceeded, newsSucceeded, judgesSucceeded]
+        let results = await [noticeSucceeded, newsSucceeded, judgesSucceeded, rulesSucceeded]
         return results.filter { !$0 }.count
     }
 
@@ -1243,6 +1282,39 @@ private enum CourtPostService {
 
         try await pageCache.store(html, for: url)
         return html
+    }
+
+    private static func parseRules(from html: String, baseURL: URL) throws -> [CourtRule] {
+        guard let body = try firstCapture(of: rulesBodyPattern, in: html) else {
+            throw RuleParsingError.noRuleListFound
+        }
+        let items = try captures(of: rulesListItemPattern, in: body)
+        guard !items.isEmpty else {
+            throw RuleParsingError.noRulesFound
+        }
+
+        return try items.map { item in
+            guard let href = try firstCapture(of: rulesAnchorPattern, in: item),
+                  let rawTitle = try firstCapture(of: rulesAnchorPattern, in: item, group: 2) else {
+                throw RuleParsingError.malformedRule
+            }
+            let decodedHref = try decodeEntities(in: href)
+            guard let url = URL(string: decodedHref, relativeTo: baseURL)?.absoluteURL else {
+                throw RuleParsingError.invalidLink
+            }
+            let title = try plainText(from: rawTitle)
+            guard !title.isEmpty else {
+                throw RuleParsingError.malformedRule
+            }
+
+            let dateHTML = try replacingMatches(of: rulesAnchorPattern, in: item, with: "")
+            let dateText = try plainText(from: dateHTML)
+            return CourtRule(
+                title: title,
+                effectiveDate: dateText.isEmpty ? nil : dateText,
+                url: url
+            )
+        }
     }
 
     private static func parseNotices(from html: String, baseURL: URL) throws -> [CourtPost] {
@@ -1488,6 +1560,13 @@ private enum JudgeParsingError: Error {
     case malformedJudge
     case invalidProfileLink
     case noProfileInformation
+}
+
+private enum RuleParsingError: Error {
+    case noRuleListFound
+    case noRulesFound
+    case malformedRule
+    case invalidLink
 }
 
 #Preview {
