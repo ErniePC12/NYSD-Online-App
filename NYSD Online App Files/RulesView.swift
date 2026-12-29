@@ -147,9 +147,9 @@ private struct CourtRuleRow: View {
 
                 Spacer(minLength: 0)
 
-                Image(systemName: "arrow.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+//                Image(systemName: "arrow.right")
+//                    .font(.caption)
+//                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
