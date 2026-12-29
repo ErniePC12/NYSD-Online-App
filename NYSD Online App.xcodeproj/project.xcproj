@@ -11,7 +11,7 @@
     ],
   },
   "files": [
-    { "kind": "folder", "path": "NYSD Notice To the Bar", "target-membership": [ "NYSD Online App" ] },
+    { "kind": "folder", "path": "NYSD Online App Files", "target-membership": [ "NYSD Online App" ] },
     {
       "kind": "group",
       "name": "Products",
@@ -73,7 +73,7 @@
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2",
-        "TVOS_DEPLOYMENT_TARGET": "$(RECOMMENDED_TVOS_DEPLOYMENT_TARGET)",
+        "TVOS_DEPLOYMENT_TARGET": "27.0",
         "WATCHOS_DEPLOYMENT_TARGET": "$(RECOMMENDED_WATCHOS_DEPLOYMENT_TARGET)",
         "XROS_DEPLOYMENT_TARGET": "$(RECOMMENDED_XROS_DEPLOYMENT_TARGET)",
       },

@@ -1,4 +1,5 @@
 import Foundation
+import MapKit
 import SwiftUI
 import WebKit
 
@@ -357,6 +358,7 @@ private struct JudgesView: View {
     @Binding var isDarkModeEnabled: Bool
     @State private var districtJudges: [Judge] = []
     @State private var magistrateJudges: [Judge] = []
+    @State private var searchText = ""
     @State private var lastUpdated: Date?
     @State private var loadError: LocalizedStringResource?
     @State private var isLoading = false
@@ -380,6 +382,10 @@ private struct JudgesView: View {
                             }
                         }
                     }
+                } else if !normalizedSearchText.isEmpty
+                    && filteredDistrictJudges.isEmpty
+                    && filteredMagistrateJudges.isEmpty {
+                    ContentUnavailableView.search(text: normalizedSearchText)
                 } else {
                     List {
                         if let loadError {
@@ -393,15 +399,19 @@ private struct JudgesView: View {
                             }
                         }
 
-                        Section("District Judges") {
-                            ForEach(districtJudges) { judge in
-                                JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                        if !filteredDistrictJudges.isEmpty {
+                            Section("District Judges") {
+                                ForEach(filteredDistrictJudges) { judge in
+                                    JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                                }
                             }
                         }
 
-                        Section("Magistrate Judges") {
-                            ForEach(magistrateJudges) { judge in
-                                JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                        if !filteredMagistrateJudges.isEmpty {
+                            Section("Magistrate Judges") {
+                                ForEach(filteredMagistrateJudges) { judge in
+                                    JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                                }
                             }
                         }
                     }
@@ -412,6 +422,7 @@ private struct JudgesView: View {
                 }
             }
             .navigationTitle("NYSD Judges")
+            .searchable(text: $searchText, prompt: "Search judges")
             .toolbar {
                 ReaderToolbar(
                     displayFontScale: $displayFontScale,
@@ -449,6 +460,23 @@ private struct JudgesView: View {
                 }
             }
         }
+    }
+
+    private var normalizedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredDistrictJudges: [Judge] {
+        filterJudges(districtJudges)
+    }
+
+    private var filteredMagistrateJudges: [Judge] {
+        filterJudges(magistrateJudges)
+    }
+
+    private func filterJudges(_ judges: [Judge]) -> [Judge] {
+        guard !normalizedSearchText.isEmpty else { return judges }
+        return judges.filter { $0.name.localizedStandardContains(normalizedSearchText) }
     }
 
     private func refresh() async {
@@ -625,16 +653,142 @@ private struct JudgeProfileSummarySection: View {
     let courthouseAddress: String?
     let fontScale: Double
 
+    @State private var isShowingMap = false
     @ScaledMetric(relativeTo: .body) private var bodySize = 17
 
     var body: some View {
         if let courthouseAddress {
             Section("Courthouse") {
-                Text(courthouseAddress)
-                    .font(.system(size: bodySize * CGFloat(fontScale)))
-                    .textSelection(.enabled)
+                HStack(alignment: .top) {
+                    Text(courthouseAddress)
+                        .font(.system(size: bodySize * CGFloat(fontScale)))
+                        .textSelection(.enabled)
+
+                    Spacer(minLength: 12)
+
+                    Button {
+                        isShowingMap = true
+                    } label: {
+                        Image(systemName: "map")
+                            .font(.system(size: bodySize * CGFloat(fontScale)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Show courthouse on map")
+                }
+            }
+            .sheet(isPresented: $isShowingMap) {
+                CourthouseMapSheet(address: courthouseAddress)
             }
         }
+    }
+}
+
+private struct CourthouseMapSheet: View {
+    let address: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var mapState: MapState = .loading
+    @State private var searchAttempt = 0
+
+    private enum MapState {
+        case loading
+        case loaded(CLLocationCoordinate2D)
+        case notFound
+        case failed
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch mapState {
+                case .loading:
+                    ProgressView("Finding courthouse...")
+                case .loaded(let coordinate):
+                    Map(initialPosition: .region(region(centeredAt: coordinate))) {
+                        Marker("Courthouse", coordinate: coordinate)
+                    }
+                    .mapControls {
+                        MapCompass()
+                        MapScaleView()
+                    }
+                    .overlay(alignment: .bottom) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Courthouse")
+                                .font(.headline)
+                            Text(address)
+                                .font(.subheadline)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        .padding()
+                    }
+                case .notFound:
+                    ContentUnavailableView(
+                        "Courthouse Not Found",
+                        systemImage: "map",
+                        description: Text("The address couldn't be matched to a map location.")
+                    )
+                case .failed:
+                    ContentUnavailableView(
+                        "Map Unavailable",
+                        systemImage: "map",
+                        description: Text("Check your connection and try again.")
+                    )
+                    .overlay(alignment: .bottom) {
+                        Button("Try Again") {
+                            retrySearch()
+                        }
+                        .padding()
+                    }
+                }
+            }
+            .navigationTitle("Courthouse")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .task(id: searchAttempt) {
+            await searchCourthouse()
+        }
+    }
+
+    private func searchCourthouse() async {
+        let query = address.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let request = MKLocalSearch.Request(naturalLanguageQuery: query)
+
+        do {
+            let response = try await MKLocalSearch(request: request).start()
+            guard !Task.isCancelled else { return }
+            guard let coordinate = response.mapItems.first?.placemark.coordinate else {
+                mapState = .notFound
+                return
+            }
+            mapState = .loaded(coordinate)
+        } catch {
+            guard !Task.isCancelled else { return }
+            mapState = .failed
+        }
+    }
+
+    private func retrySearch() {
+        mapState = .loading
+        searchAttempt += 1
+    }
+
+    private func region(centeredAt coordinate: CLLocationCoordinate2D) -> MKCoordinateRegion {
+        MKCoordinateRegion(
+            center: coordinate,
+            span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01)
+        )
     }
 }
 
@@ -771,15 +925,15 @@ private struct ReaderToolbar: ToolbarContent {
                 isDarkModeEnabled ? "Use System Appearance" : "Turn On Dark Mode"
             )
 
-            Button(action: onRefresh) {
-                if isLoading {
-                    ProgressView()
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                }
-            }
-            .disabled(isLoading)
-            .accessibilityLabel(Text(refreshLabel))
+//            Button(action: onRefresh) {
+//                if isLoading {
+//                    ProgressView()
+//                } else {
+//                    Image(systemName: "arrow.clockwise")
+//                }
+//            }
+//            .disabled(isLoading)
+//            .accessibilityLabel(Text(refreshLabel))
         }
     }
 }
