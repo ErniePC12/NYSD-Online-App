@@ -66,6 +66,11 @@ struct ContentView: View {
                         .refreshable {
                             await refresh()
                         }
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if let lastUpdated {
+                                LastUpdatedFooter(date: lastUpdated)
+                            }
+                        }
                     }
                 }
                 .navigationTitle("Notice to the Bar")
@@ -77,16 +82,6 @@ struct ContentView: View {
                         refreshLabel: "Refresh notices"
                     ) {
                         Task { await refresh() }
-                    }
-                }
-                .safeAreaInset(edge: .bottom) {
-                    if let lastUpdated {
-                        Text("Last updated \(lastUpdated, format: .dateTime.month().day().hour().minute())")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(.bar)
                     }
                 }
                 .task {
@@ -301,6 +296,11 @@ private struct NewsEventsView: View {
                     .refreshable {
                         await refresh()
                     }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if let lastUpdated {
+                            LastUpdatedFooter(date: lastUpdated)
+                        }
+                    }
                 }
             }
             .navigationTitle("News & Events")
@@ -312,16 +312,6 @@ private struct NewsEventsView: View {
                     refreshLabel: "Refresh news and events"
                 ) {
                     Task { await refresh() }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let lastUpdated {
-                    Text("Last updated \(lastUpdated, format: .dateTime.month().day().hour().minute())")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(.bar)
                 }
             }
             .task {
@@ -425,6 +415,11 @@ private struct JudgesView: View {
                     .refreshable {
                         await refresh()
                     }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if let lastUpdated {
+                            LastUpdatedFooter(date: lastUpdated)
+                        }
+                    }
                 }
             }
             .navigationTitle("NYSD Judges")
@@ -437,16 +432,6 @@ private struct JudgesView: View {
                     refreshLabel: "Refresh judges"
                 ) {
                     Task { await refresh() }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let lastUpdated {
-                    Text("Last updated \(lastUpdated, format: .dateTime.month().day().hour().minute())")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(.bar)
                 }
             }
             .task {
@@ -894,6 +879,19 @@ private struct CourtDocumentWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
+struct LastUpdatedFooter: View {
+    let date: Date
+
+    var body: some View {
+        Text("Last updated \(date, format: .dateTime.month().day().hour().minute())")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(.bar)
+    }
+}
+
 struct ReaderToolbar: ToolbarContent {
     @Binding var displayFontScale: Double
     @Binding var isDarkModeEnabled: Bool
@@ -1255,8 +1253,14 @@ private enum CourtPostService {
     }
 
     private static func fetchHTML(from url: URL, forceRefresh: Bool = false) async throws -> String {
-        if !forceRefresh, let cachedHTML = try await pageCache.html(for: url) {
-            return cachedHTML
+        if !forceRefresh {
+            do {
+                if let cachedHTML = try await pageCache.html(for: url) {
+                    return cachedHTML
+                }
+            } catch {
+                NSLog("Unable to read cached court page %@: %@", url.absoluteString, error.localizedDescription)
+            }
         }
 
         let html: String
@@ -1274,13 +1278,22 @@ private enum CourtPostService {
             }
             html = responseHTML
         } catch {
-            if let cachedHTML = try await pageCache.html(for: url, allowingStale: true) {
-                return cachedHTML
+            let fetchError = error
+            do {
+                if let cachedHTML = try await pageCache.html(for: url, allowingStale: true) {
+                    return cachedHTML
+                }
+            } catch {
+                NSLog("Unable to read stale court page cache %@: %@", url.absoluteString, error.localizedDescription)
             }
-            throw error
+            throw fetchError
         }
 
-        try await pageCache.store(html, for: url)
+        do {
+            try await pageCache.store(html, for: url)
+        } catch {
+            NSLog("Unable to store cached court page %@: %@", url.absoluteString, error.localizedDescription)
+        }
         return html
     }
 

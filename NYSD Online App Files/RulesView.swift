@@ -58,6 +58,11 @@ struct RulesView: View {
                     .refreshable {
                         await refresh()
                     }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if let lastUpdated {
+                            LastUpdatedFooter(date: lastUpdated)
+                        }
+                    }
                 }
             }
             .navigationTitle("Rules")
@@ -69,16 +74,6 @@ struct RulesView: View {
                     refreshLabel: "Refresh rules"
                 ) {
                     Task { await refresh() }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                if let lastUpdated {
-                    Text("Last updated \(lastUpdated, format: .dateTime.month().day().hour().minute())")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(.bar)
                 }
             }
             .task {
