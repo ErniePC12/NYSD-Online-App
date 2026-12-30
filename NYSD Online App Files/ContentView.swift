@@ -29,6 +29,16 @@ struct ContentView: View {
                     Label("Home", systemImage: "building.columns")
                 }
 
+            RulesView(isDarkModeEnabled: $isDarkModeEnabled)
+                .tabItem {
+                    Label("Rules", systemImage: "book.closed")
+                }
+
+            JudgesView(isDarkModeEnabled: $isDarkModeEnabled)
+                .tabItem {
+                    Label("NYSD Judges", systemImage: "person.3")
+                }
+
             NavigationStack {
                 Group {
                     if notices.isEmpty {
@@ -112,14 +122,9 @@ struct ContentView: View {
                     Label("News & Events", systemImage: "newspaper")
                 }
 
-            JudgesView(isDarkModeEnabled: $isDarkModeEnabled)
+            SearchView(isPreloadingListings: isPreloadingListings)
                 .tabItem {
-                    Label("NYSD Judges", systemImage: "person.3")
-                }
-
-            RulesView(isDarkModeEnabled: $isDarkModeEnabled)
-                .tabItem {
-                    Label("Rules", systemImage: "book.closed")
+                    Label("Search", systemImage: "magnifyingglass")
                 }
 
         }
@@ -144,6 +149,231 @@ struct ContentView: View {
             loadError = nil
         } catch {
             loadError = "Couldn’t load the latest notices. Check your connection and try again."
+        }
+    }
+}
+
+private struct SearchCourtRuleRow: View {
+    let rule: CourtRule
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17
+
+    var body: some View {
+        NavigationLink {
+            InAppWebView(
+                url: rule.url,
+                title: rule.title,
+                shareAccessibilityLabel: "Share document"
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                if let effectiveDate = rule.effectiveDate {
+                    Text(effectiveDate)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                Text(rule.title)
+                    .font(.system(size: bodySize * fontScale))
+                    .foregroundStyle(.primary)
+            }
+        }
+    }
+}
+
+private struct SearchView: View {
+    let isPreloadingListings: Bool
+
+    @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
+    @State private var notices: [CourtPost] = []
+    @State private var events: [CourtPost] = []
+    @State private var districtJudges: [Judge] = []
+    @State private var magistrateJudges: [Judge] = []
+    @State private var localRules: [CourtRule] = []
+    @State private var ecfRules: [CourtRule] = []
+    @State private var searchText = ""
+    @State private var loadError: LocalizedStringResource?
+    @State private var isLoading = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if isLoading && isEmpty {
+                    ProgressView("Loading cached information…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let loadError {
+                    ContentUnavailableView {
+                        Label("Search Unavailable", systemImage: "magnifyingglass")
+                    } description: {
+                        Text(loadError)
+                    } actions: {
+                        Button("Try Again") {
+                            Task { await loadCachedListings() }
+                        }
+                    }
+                } else if isEmpty {
+                    ContentUnavailableView {
+                        Label("No Cached Information", systemImage: "externaldrive")
+                    } description: {
+                        Text("Open the other tabs while online to cache court information for search.")
+                    }
+                } else if normalizedSearchText.isEmpty {
+                    ContentUnavailableView {
+                        Label("Search Court Information", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("Search cached notices, news, events, judges, and rules.")
+                    }
+                } else if matchingNotices.isEmpty
+                            && matchingEvents.isEmpty
+                            && matchingDistrictJudges.isEmpty
+                            && matchingMagistrateJudges.isEmpty
+                            && matchingLocalRules.isEmpty
+                            && matchingECFRules.isEmpty {
+                    ContentUnavailableView.search(text: normalizedSearchText)
+                } else {
+                    List {
+                        if !matchingNotices.isEmpty {
+                            Section("Notice to the Bar") {
+                                ForEach(matchingNotices) { post in
+                                    CourtPostRow(post: post, fontScale: displayFontScale)
+                                }
+                            }
+                        }
+
+                        if !matchingEvents.isEmpty {
+                            Section("News & Events") {
+                                ForEach(matchingEvents) { post in
+                                    CourtPostRow(post: post, fontScale: displayFontScale)
+                                }
+                            }
+                        }
+
+                        if !matchingDistrictJudges.isEmpty {
+                            Section("District Judges") {
+                                ForEach(matchingDistrictJudges) { judge in
+                                    JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                                }
+                            }
+                        }
+
+                        if !matchingMagistrateJudges.isEmpty {
+                            Section("Magistrate Judges") {
+                                ForEach(matchingMagistrateJudges) { judge in
+                                    JudgeNameRow(judge: judge, fontScale: displayFontScale)
+                                }
+                            }
+                        }
+
+                        if !matchingLocalRules.isEmpty {
+                            Section("Local Rules") {
+                                ForEach(matchingLocalRules) { rule in
+                                    SearchCourtRuleRow(rule: rule, fontScale: displayFontScale)
+                                }
+                            }
+                        }
+
+                        if !matchingECFRules.isEmpty {
+                            Section("ECF Rules") {
+                                ForEach(matchingECFRules) { rule in
+                                    SearchCourtRuleRow(rule: rule, fontScale: displayFontScale)
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .refreshable {
+                        await loadCachedListings()
+                    }
+                }
+            }
+            .navigationTitle("Search")
+            .searchable(text: $searchText, prompt: "Search court information")
+            .task {
+                await loadCachedListings()
+            }
+            .onChange(of: isPreloadingListings) { _, isPreloading in
+                if !isPreloading {
+                    Task { await loadCachedListings() }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await loadCachedListings() }
+                    } label: {
+                        if isLoading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(isLoading)
+                    .accessibilityLabel("Reload cached information")
+                }
+            }
+        }
+    }
+
+    private var normalizedSearchText: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isEmpty: Bool {
+        notices.isEmpty
+            && events.isEmpty
+            && districtJudges.isEmpty
+            && magistrateJudges.isEmpty
+            && localRules.isEmpty
+            && ecfRules.isEmpty
+    }
+
+    private var matchingNotices: [CourtPost] {
+        notices.filter { matches($0.title, $0.content, $0.date) }
+    }
+
+    private var matchingEvents: [CourtPost] {
+        events.filter { matches($0.title, $0.content, $0.date) }
+    }
+
+    private var matchingDistrictJudges: [Judge] {
+        districtJudges.filter { matches($0.name) }
+    }
+
+    private var matchingMagistrateJudges: [Judge] {
+        magistrateJudges.filter { matches($0.name) }
+    }
+
+    private var matchingLocalRules: [CourtRule] {
+        localRules.filter { matches($0.title, $0.effectiveDate) }
+    }
+
+    private var matchingECFRules: [CourtRule] {
+        ecfRules.filter { matches($0.title, $0.effectiveDate) }
+    }
+
+    private func matches(_ values: String?...) -> Bool {
+        !normalizedSearchText.isEmpty
+            && values.compactMap { $0 }.contains {
+                $0.localizedStandardContains(normalizedSearchText)
+            }
+    }
+
+    private func loadCachedListings() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let listings = try await CourtPostService.fetchCachedSearchListings()
+            notices = listings.notices
+            events = listings.events
+            districtJudges = listings.districtJudges
+            magistrateJudges = listings.magistrateJudges
+            localRules = listings.localRules
+            ecfRules = listings.ecfRules
+            loadError = nil
+        } catch {
+            loadError = "Couldn’t search cached court information. Try again."
         }
     }
 }
@@ -211,7 +441,7 @@ private struct CourtPostRow: View {
             if let date = post.date {
                 Text(date)
                     .font(.system(size: subheadlineSize * CGFloat(fontScale)))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.red)
             }
 
             Text(post.title)
@@ -954,6 +1184,15 @@ struct ReaderToolbar: ToolbarContent {
 }
 
 // Models the court listing rows after HTML parsing; the generated id supports SwiftUI identity.
+private struct CachedSearchListings {
+    let notices: [CourtPost]
+    let events: [CourtPost]
+    let districtJudges: [Judge]
+    let magistrateJudges: [Judge]
+    let localRules: [CourtRule]
+    let ecfRules: [CourtRule]
+}
+
 private struct CourtPost: Identifiable, Sendable {
     let date: String?
     let title: String
@@ -1130,6 +1369,44 @@ private enum CourtPostService {
         let local = try parseRules(from: await localPage, baseURL: localURL)
         let ecf = try parseRules(from: await ecfPage, baseURL: ecfURL)
         return (local, ecf)
+    }
+
+    static func fetchCachedSearchListings() async throws -> CachedSearchListings {
+        let noticeURL = try makeURL(noticePageAddress)
+        let newsURL = try makeURL(newsPageAddress)
+        let districtJudgesURL = try makeURL(districtJudgesPageAddress)
+        let magistrateJudgesURL = try makeURL(magistrateJudgesPageAddress)
+        let localRulesURL = try makeURL(localRulesPageAddress)
+        let ecfRulesURL = try makeURL(ecfRulesPageAddress)
+
+        async let noticeHTML = pageCache.html(for: noticeURL, allowingStale: true)
+        async let newsHTML = pageCache.html(for: newsURL, allowingStale: true)
+        async let districtJudgesHTML = pageCache.html(for: districtJudgesURL, allowingStale: true)
+        async let magistrateJudgesHTML = pageCache.html(for: magistrateJudgesURL, allowingStale: true)
+        async let localRulesHTML = pageCache.html(for: localRulesURL, allowingStale: true)
+        async let ecfRulesHTML = pageCache.html(for: ecfRulesURL, allowingStale: true)
+
+        let cachedHTML = try await (
+            noticeHTML,
+            newsHTML,
+            districtJudgesHTML,
+            magistrateJudgesHTML,
+            localRulesHTML,
+            ecfRulesHTML
+        )
+
+        return CachedSearchListings(
+            notices: try cachedHTML.0.map { try parseNotices(from: $0, baseURL: noticeURL) } ?? [],
+            events: try cachedHTML.1.map { try parseNewsEvents(from: $0, baseURL: newsURL) } ?? [],
+            districtJudges: try cachedHTML.2.map {
+                sortJudges(try parseJudges(from: $0, baseURL: districtJudgesURL))
+            } ?? [],
+            magistrateJudges: try cachedHTML.3.map {
+                sortJudges(try parseJudges(from: $0, baseURL: magistrateJudgesURL))
+            } ?? [],
+            localRules: try cachedHTML.4.map { try parseRules(from: $0, baseURL: localRulesURL) } ?? [],
+            ecfRules: try cachedHTML.5.map { try parseRules(from: $0, baseURL: ecfRulesURL) } ?? []
+        )
     }
 
     static func preloadListings() async -> Int {
