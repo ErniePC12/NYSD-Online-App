@@ -68,7 +68,7 @@ struct RulesView: View {
                 }
             }
             .navigationTitle("Rules")
-            // The shared toolbar provides text sizing, appearance, and refresh actions.
+            // The shared toolbar provides text sizing and appearance controls.
             .toolbar {
                 ReaderToolbar(
                     displayFontScale: $displayFontScale,
@@ -146,10 +146,6 @@ private struct CourtRuleRow: View {
                 }
 
                 Spacer(minLength: 0)
-
-//                Image(systemName: "arrow.right")
-//                    .font(.caption)
-//                    .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

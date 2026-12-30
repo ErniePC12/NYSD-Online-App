@@ -153,6 +153,7 @@ struct ContentView: View {
     }
 }
 
+// Displays a rule result in app-wide Search and opens the document in the web view.
 private struct SearchCourtRuleRow: View {
     let rule: CourtRule
     let fontScale: Double
@@ -181,6 +182,7 @@ private struct SearchCourtRuleRow: View {
     }
 }
 
+// Searches the cached notices, news, judge listings, and rules without requiring a network request.
 private struct SearchView: View {
     let isPreloadingListings: Bool
 
@@ -327,6 +329,7 @@ private struct SearchView: View {
             && ecfRules.isEmpty
     }
 
+    // Filter each category by the title and available metadata, using the same search text.
     private var matchingNotices: [CourtPost] {
         notices.filter { matches($0.title, $0.content, $0.date) }
     }
@@ -358,6 +361,7 @@ private struct SearchView: View {
             }
     }
 
+    // Load cached HTML snapshots and parse them back into searchable SwiftUI models.
     private func loadCachedListings() async {
         guard !isLoading else { return }
         isLoading = true
@@ -740,6 +744,11 @@ private struct JudgeNameRow: View {
     }
 }
 
+private struct CourthouseMapPresentation: Identifiable {
+    let id = UUID()
+    let address: String
+}
+
 // Loads a selected judge's profile and presents position, address, facts, and documents.
 private struct JudgeDetailView: View {
     let judge: Judge
@@ -750,6 +759,8 @@ private struct JudgeDetailView: View {
     @State private var profile: JudgeProfile?
     @State private var loadError: LocalizedStringResource?
     @State private var isLoading = false
+    @State private var mapPresentation: CourthouseMapPresentation?
+    @State private var isMapPresentationActive = false
 
     var body: some View {
         Group {
@@ -778,7 +789,8 @@ private struct JudgeDetailView: View {
 
                     JudgeProfileSummarySection(
                         courthouseAddress: profile.courthouseAddress,
-                        fontScale: displayFontScale
+                        fontScale: displayFontScale,
+                        onShowMap: { presentMap(for: profile.courthouseAddress) }
                     )
 
                     if !profile.facts.isEmpty {
@@ -836,6 +848,17 @@ private struct JudgeDetailView: View {
         .task {
             await refresh()
         }
+        .sheet(item: $mapPresentation, onDismiss: {
+            isMapPresentationActive = false
+        }) { presentation in
+            CourthouseMapSheet(address: presentation.address)
+        }
+    }
+
+    private func presentMap(for address: String?) {
+        guard let address, !isMapPresentationActive else { return }
+        isMapPresentationActive = true
+        mapPresentation = CourthouseMapPresentation(address: address)
     }
 
     private func refresh() async {
@@ -881,8 +904,8 @@ private struct JudgeProfileHeaderSection: View {
 private struct JudgeProfileSummarySection: View {
     let courthouseAddress: String?
     let fontScale: Double
+    let onShowMap: () -> Void
 
-    @State private var isShowingMap = false
     @ScaledMetric(relativeTo: .body) private var bodySize = 17
 
     var body: some View {
@@ -895,18 +918,13 @@ private struct JudgeProfileSummarySection: View {
 
                     Spacer(minLength: 12)
 
-                    Button {
-                        isShowingMap = true
-                    } label: {
+                    Button(action: onShowMap) {
                         Image(systemName: "map")
                             .font(.system(size: bodySize * CGFloat(fontScale)))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Show courthouse on map")
                 }
-            }
-            .sheet(isPresented: $isShowingMap) {
-                CourthouseMapSheet(address: courthouseAddress)
             }
         }
     }
@@ -919,6 +937,8 @@ private struct CourthouseMapSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var mapState: MapState = .loading
     @State private var searchAttempt = 0
+    @State private var isShowingMapsError = false
+    @State private var selectedDetent: PresentationDetent = .large
 
     private enum MapState {
         case loading
@@ -948,6 +968,21 @@ private struct CourthouseMapSheet: View {
                             Text(address)
                                 .font(.subheadline)
                                 .textSelection(.enabled)
+
+                            Button {
+                                let destination = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+                                destination.name = "Courthouse"
+                                let opened = MKMapItem.openMaps(
+                                    with: [destination],
+                                    launchOptions: [
+                                        MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDefault
+                                    ]
+                                )
+                                isShowingMapsError = !opened
+                            } label: {
+                                Label("Get Directions", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
@@ -984,8 +1019,13 @@ private struct CourthouseMapSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $selectedDetent)
         .presentationDragIndicator(.visible)
+        .alert("Unable to Open Maps", isPresented: $isShowingMapsError) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Maps couldn’t be opened. Please try again.")
+        }
         .task(id: searchAttempt) {
             await searchCourthouse()
         }
@@ -1170,20 +1210,11 @@ struct ReaderToolbar: ToolbarContent {
                 isDarkModeEnabled ? "Use System Appearance" : "Turn On Dark Mode"
             )
 
-//            Button(action: onRefresh) {
-//                if isLoading {
-//                    ProgressView()
-//                } else {
-//                    Image(systemName: "arrow.clockwise")
-//                }
-//            }
-//            .disabled(isLoading)
-//            .accessibilityLabel(Text(refreshLabel))
         }
     }
 }
 
-// Models the court listing rows after HTML parsing; the generated id supports SwiftUI identity.
+// Groups every parsed listing loaded from cache for the app-wide Search view.
 private struct CachedSearchListings {
     let notices: [CourtPost]
     let events: [CourtPost]
@@ -1193,6 +1224,7 @@ private struct CachedSearchListings {
     let ecfRules: [CourtRule]
 }
 
+// Represents a parsed notice or news item; the generated id supports SwiftUI row identity.
 private struct CourtPost: Identifiable, Sendable {
     let date: String?
     let title: String
@@ -1256,7 +1288,7 @@ enum CourtRulesService {
 }
 
 // Stores downloaded court HTML in memory and in the app cache directory.
-// Fresh entries last five minutes; stale entries can keep the app usable offline.
+// Fresh entries last five minutes; stale entries are used as a fallback if a refresh fails.
 private actor HTMLPageCache {
     private struct Entry: Codable {
         let html: String
@@ -1371,6 +1403,7 @@ private enum CourtPostService {
         return (local, ecf)
     }
 
+    // Reads all available cached listings together for app-wide search.
     static func fetchCachedSearchListings() async throws -> CachedSearchListings {
         let noticeURL = try makeURL(noticePageAddress)
         let newsURL = try makeURL(newsPageAddress)
@@ -1545,6 +1578,7 @@ private enum CourtPostService {
     }
 
     // Uses a fresh cache entry when possible, then falls back to stale data if the network fails.
+    // Reuses fresh cache data, downloads with a 30-second timeout, then falls back to stale cache.
     private static func fetchHTML(from url: URL, forceRefresh: Bool = false) async throws -> String {
         if !forceRefresh {
             do {
