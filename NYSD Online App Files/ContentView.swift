@@ -3,6 +3,7 @@ import MapKit
 import SwiftUI
 import WebKit
 
+// Main application view: owns the tab navigation and the tab-specific data states.
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
@@ -19,6 +20,7 @@ struct ContentView: View {
 
     var body: some View {
         TabView {
+            // The Home tab presents the court seal and background cache status.
             WelcomeScreen(
                 isPreloadingListings: isPreloadingListings,
                 preloadFailureCount: preloadFailureCount
@@ -122,6 +124,7 @@ struct ContentView: View {
 
         }
         .task {
+            // Warm the disk-backed HTML cache so later tab loads can start quickly.
             isPreloadingListings = true
             preloadFailureCount = await CourtPostService.preloadListings()
             isPreloadingListings = false
@@ -130,6 +133,7 @@ struct ContentView: View {
     }
 
     private func refresh() async {
+        // Ignore overlapping refresh requests while one is already in progress.
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
@@ -193,6 +197,7 @@ private struct WelcomeScreen: View {
     }
 }
 
+// A reusable row for notices and news items, with font scaling applied consistently.
 private struct CourtPostRow: View {
     let post: CourtPost
     let fontScale: Double
@@ -244,6 +249,7 @@ private struct CourtPostRow: View {
     }
 }
 
+// Lists the News & Events page, with periodic, pull-to-refresh, and foreground refresh behavior.
 private struct NewsEventsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
@@ -348,6 +354,7 @@ private struct NewsEventsView: View {
     }
 }
 
+// Separates district and magistrate judges, and filters both lists with one search field.
 private struct JudgesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
@@ -503,6 +510,7 @@ private struct JudgeNameRow: View {
     }
 }
 
+// Loads a selected judge's profile and presents position, address, facts, and documents.
 private struct JudgeDetailView: View {
     let judge: Judge
 
@@ -674,6 +682,7 @@ private struct JudgeProfileSummarySection: View {
     }
 }
 
+// Converts the courthouse address into a map coordinate and handles loading/not-found failures.
 private struct CourthouseMapSheet: View {
     let address: String
 
@@ -838,6 +847,7 @@ private struct JudgeDocumentsSection: View {
     }
 }
 
+// Wraps WKWebView in SwiftUI navigation with close and sharing controls.
 struct InAppWebView: View {
     let url: URL
     let title: String
@@ -892,6 +902,7 @@ struct LastUpdatedFooter: View {
     }
 }
 
+// Shared reader controls for font scale and forced dark/system appearance.
 struct ReaderToolbar: ToolbarContent {
     @Binding var displayFontScale: Double
     @Binding var isDarkModeEnabled: Bool
@@ -942,6 +953,7 @@ struct ReaderToolbar: ToolbarContent {
     }
 }
 
+// Models the court listing rows after HTML parsing; the generated id supports SwiftUI identity.
 private struct CourtPost: Identifiable, Sendable {
     let date: String?
     let title: String
@@ -1004,6 +1016,8 @@ enum CourtRulesService {
     }
 }
 
+// Stores downloaded court HTML in memory and in the app cache directory.
+// Fresh entries last five minutes; stale entries can keep the app usable offline.
 private actor HTMLPageCache {
     private struct Entry: Codable {
         let html: String
@@ -1058,6 +1072,7 @@ private actor HTMLPageCache {
     }
 }
 
+// Downloads court pages and converts their HTML into models used by the SwiftUI screens.
 private enum CourtPostService {
     private static let pageCache = HTMLPageCache()
     private static let noticePageAddress = "https://nysd.uscourts.gov/notice-to-the-bar"
@@ -1252,6 +1267,7 @@ private enum CourtPostService {
         return url
     }
 
+    // Uses a fresh cache entry when possible, then falls back to stale data if the network fails.
     private static func fetchHTML(from url: URL, forceRefresh: Bool = false) async throws -> String {
         if !forceRefresh {
             do {
@@ -1297,6 +1313,7 @@ private enum CourtPostService {
         return html
     }
 
+    // The remaining parsing helpers target the current court-site HTML structure and normalize it.
     private static func parseRules(from html: String, baseURL: URL) throws -> [CourtRule] {
         guard let body = try firstCapture(of: rulesBodyPattern, in: html) else {
             throw RuleParsingError.noRuleListFound

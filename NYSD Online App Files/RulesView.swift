@@ -1,5 +1,6 @@
 import SwiftUI
 
+// Displays the court's Local Rules and ECF-related instructions in grouped sections.
 struct RulesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
@@ -13,6 +14,7 @@ struct RulesView: View {
     var body: some View {
         NavigationStack {
             Group {
+                // Show a loading or retry state until at least one rule category has data.
                 if localRules.isEmpty && ecfRules.isEmpty {
                     ContentUnavailableView {
                         Label("Rules", systemImage: "book.closed")
@@ -66,6 +68,7 @@ struct RulesView: View {
                 }
             }
             .navigationTitle("Rules")
+            // The shared toolbar provides text sizing, appearance, and refresh actions.
             .toolbar {
                 ReaderToolbar(
                     displayFontScale: $displayFontScale,
@@ -76,6 +79,7 @@ struct RulesView: View {
                     Task { await refresh() }
                 }
             }
+            // Refresh on first display, then periodically while the view remains active.
             .task {
                 await refresh()
                 while !Task.isCancelled {
@@ -101,6 +105,7 @@ struct RulesView: View {
         defer { isLoading = false }
 
         do {
+            // Fetch both rule groups through the shared court-page service.
             let rules = try await CourtRulesService.fetchRules()
             localRules = rules.local
             ecfRules = rules.ecf
