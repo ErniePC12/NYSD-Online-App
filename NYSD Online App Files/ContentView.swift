@@ -6,8 +6,9 @@ import WebKit
 // Main application view: owns the tab navigation and the tab-specific data states.
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var quickActionSceneDelegate: QuickActionSceneDelegate
+    @State private var selectedTab: AppTab = .home
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
-    @AppStorage("isDarkModeEnabled") private var isDarkModeEnabled = false
     @State private var isPreloadingListings = false
     @State private var preloadFailureCount = 0
     @State private var notices: [CourtPost] = []
@@ -19,7 +20,7 @@ struct ContentView: View {
     private let maximumFontScale = 1.6
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             // The Home tab presents the court seal and background cache status.
             WelcomeScreen(
                 isPreloadingListings: isPreloadingListings,
@@ -28,16 +29,25 @@ struct ContentView: View {
                 .tabItem {
                     Label("Home", systemImage: "building.columns")
                 }
+                .tag(AppTab.home)
 
-            RulesView(isDarkModeEnabled: $isDarkModeEnabled)
+            RulesView()
                 .tabItem {
                     Label("Rules", systemImage: "book.closed")
                 }
+                .tag(AppTab.localRules)
 
-            JudgesView(isDarkModeEnabled: $isDarkModeEnabled)
+            RulingsView()
                 .tabItem {
-                    Label("NYSD Judges", systemImage: "person.3")
+                    Label("Rulings", systemImage: "doc.text.magnifyingglass")
                 }
+                .tag(AppTab.rulingsOfInterest)
+
+            JudgesView()
+                .tabItem {
+                    Label("Judges", systemImage: "person.3")
+                }
+                .tag(AppTab.judges)
 
             NavigationStack {
                 Group {
@@ -89,8 +99,7 @@ struct ContentView: View {
                 .toolbar {
                     ReaderToolbar(
                         displayFontScale: $displayFontScale,
-                        isDarkModeEnabled: $isDarkModeEnabled,
-                        isLoading: isLoading,
+                                                isLoading: isLoading,
                         refreshLabel: "Refresh notices"
                     ) {
                         Task { await refresh() }
@@ -116,17 +125,26 @@ struct ContentView: View {
             .tabItem {
                 Label("Notice to the Bar", systemImage: "doc.text")
             }
+            .tag(AppTab.notices)
 
-            NewsEventsView(isDarkModeEnabled: $isDarkModeEnabled)
+            NewsEventsView()
                 .tabItem {
                     Label("News & Events", systemImage: "newspaper")
                 }
+                .tag(AppTab.news)
 
             SearchView(isPreloadingListings: isPreloadingListings)
                 .tabItem {
                     Label("Search", systemImage: "magnifyingglass")
                 }
+                .tag(AppTab.search)
 
+        }
+        .onChange(of: quickActionSceneDelegate.pendingQuickAction) { _, action in
+            handleQuickAction(action)
+        }
+        .onAppear {
+            handleQuickAction(quickActionSceneDelegate.pendingQuickAction)
         }
         .task {
             // Warm the disk-backed HTML cache so later tab loads can start quickly.
@@ -134,7 +152,6 @@ struct ContentView: View {
             preloadFailureCount = await CourtPostService.preloadListings()
             isPreloadingListings = false
         }
-        .preferredColorScheme(isDarkModeEnabled ? .dark : nil)
     }
 
     private func refresh() async {
@@ -150,6 +167,12 @@ struct ContentView: View {
         } catch {
             loadError = "Couldn’t load the latest notices. Check your connection and try again."
         }
+    }
+
+    private func handleQuickAction(_ action: QuickAction?) {
+        guard let action else { return }
+        selectedTab = action.destination
+        quickActionSceneDelegate.pendingQuickAction = nil
     }
 }
 
@@ -182,7 +205,7 @@ private struct SearchCourtRuleRow: View {
     }
 }
 
-// Searches the cached notices, news, judge listings, and rules without requiring a network request.
+// Searches cached court listings without requiring a network request.
 private struct SearchView: View {
     let isPreloadingListings: Bool
 
@@ -193,6 +216,7 @@ private struct SearchView: View {
     @State private var magistrateJudges: [Judge] = []
     @State private var localRules: [CourtRule] = []
     @State private var ecfRules: [CourtRule] = []
+    @State private var rulings: [CourtRuling] = []
     @State private var searchText = ""
     @State private var loadError: LocalizedStringResource?
     @State private var isLoading = false
@@ -223,14 +247,15 @@ private struct SearchView: View {
                     ContentUnavailableView {
                         Label("Search Court Information", systemImage: "magnifyingglass")
                     } description: {
-                        Text("Search cached notices, news, events, judges, and rules.")
+                        Text("Search cached notices, news, events, judges, rules, and rulings.")
                     }
                 } else if matchingNotices.isEmpty
                             && matchingEvents.isEmpty
                             && matchingDistrictJudges.isEmpty
                             && matchingMagistrateJudges.isEmpty
                             && matchingLocalRules.isEmpty
-                            && matchingECFRules.isEmpty {
+                            && matchingECFRules.isEmpty
+                            && matchingRulings.isEmpty {
                     ContentUnavailableView.search(text: normalizedSearchText)
                 } else {
                     List {
@@ -281,6 +306,14 @@ private struct SearchView: View {
                                 }
                             }
                         }
+
+                        if !matchingRulings.isEmpty {
+                            Section("Rulings of Interest") {
+                                ForEach(matchingRulings) { ruling in
+                                    SearchCourtRulingRow(ruling: ruling, fontScale: displayFontScale)
+                                }
+                            }
+                        }
                     }
                     .listStyle(.insetGrouped)
                     .refreshable {
@@ -298,21 +331,6 @@ private struct SearchView: View {
                     Task { await loadCachedListings() }
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await loadCachedListings() }
-                    } label: {
-                        if isLoading {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                    }
-                    .disabled(isLoading)
-                    .accessibilityLabel("Reload cached information")
-                }
-            }
         }
     }
 
@@ -327,6 +345,7 @@ private struct SearchView: View {
             && magistrateJudges.isEmpty
             && localRules.isEmpty
             && ecfRules.isEmpty
+            && rulings.isEmpty
     }
 
     // Filter each category by the title and available metadata, using the same search text.
@@ -354,6 +373,10 @@ private struct SearchView: View {
         ecfRules.filter { matches($0.title, $0.effectiveDate) }
     }
 
+    private var matchingRulings: [CourtRuling] {
+        rulings.filter { matches($0.title, $0.postingDate, $0.caseNumber) }
+    }
+
     private func matches(_ values: String?...) -> Bool {
         !normalizedSearchText.isEmpty
             && values.compactMap { $0 }.contains {
@@ -375,9 +398,45 @@ private struct SearchView: View {
             magistrateJudges = listings.magistrateJudges
             localRules = listings.localRules
             ecfRules = listings.ecfRules
+            rulings = listings.rulings
             loadError = nil
         } catch {
             loadError = "Couldn’t search cached court information. Try again."
+        }
+    }
+}
+
+private struct SearchCourtRulingRow: View {
+    let ruling: CourtRuling
+    let fontScale: Double
+
+    @ScaledMetric(relativeTo: .body) private var bodySize = 17
+
+    var body: some View {
+        NavigationLink {
+            InAppWebView(
+                url: ruling.pdfURL,
+                title: ruling.title,
+                shareAccessibilityLabel: "Share ruling PDF"
+            )
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(ruling.postingDate)
+                    .font(.system(size: bodySize * CGFloat(fontScale) * 0.85))
+                    .foregroundStyle(.red)
+
+                Text(ruling.title)
+                    .font(.system(size: bodySize * CGFloat(fontScale), weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                if let caseNumber = ruling.caseNumber {
+                    Text(caseNumber)
+                        .font(.system(size: bodySize * CGFloat(fontScale) * 0.85))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
     }
 }
@@ -487,7 +546,6 @@ private struct CourtPostRow: View {
 private struct NewsEventsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
-    @Binding var isDarkModeEnabled: Bool
     @State private var events: [CourtPost] = []
     @State private var lastUpdated: Date?
     @State private var loadError: LocalizedStringResource?
@@ -547,8 +605,7 @@ private struct NewsEventsView: View {
             .toolbar {
                 ReaderToolbar(
                     displayFontScale: $displayFontScale,
-                    isDarkModeEnabled: $isDarkModeEnabled,
-                    isLoading: isLoading,
+                                        isLoading: isLoading,
                     refreshLabel: "Refresh news and events"
                 ) {
                     Task { await refresh() }
@@ -592,7 +649,6 @@ private struct NewsEventsView: View {
 private struct JudgesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
-    @Binding var isDarkModeEnabled: Bool
     @State private var districtJudges: [Judge] = []
     @State private var magistrateJudges: [Judge] = []
     @State private var searchText = ""
@@ -663,13 +719,12 @@ private struct JudgesView: View {
                     }
                 }
             }
-            .navigationTitle("NYSD Judges")
-            .searchable(text: $searchText, prompt: "Search judges")
+            .navigationTitle("Judges")
+            .searchable(text: $searchText, prompt: "Search Judges")
             .toolbar {
                 ReaderToolbar(
                     displayFontScale: $displayFontScale,
-                    isDarkModeEnabled: $isDarkModeEnabled,
-                    isLoading: isLoading,
+                                        isLoading: isLoading,
                     refreshLabel: "Refresh judges"
                 ) {
                     Task { await refresh() }
@@ -755,7 +810,6 @@ private struct JudgeDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
-    @AppStorage("isDarkModeEnabled") private var isDarkModeEnabled = false
     @State private var profile: JudgeProfile?
     @State private var loadError: LocalizedStringResource?
     @State private var isLoading = false
@@ -838,8 +892,7 @@ private struct JudgeDetailView: View {
 
             ReaderToolbar(
                 displayFontScale: $displayFontScale,
-                isDarkModeEnabled: $isDarkModeEnabled,
-                isLoading: isLoading,
+                                isLoading: isLoading,
                 refreshLabel: "Refresh judge information"
             ) {
                 Task { await refresh() }
@@ -1172,10 +1225,9 @@ struct LastUpdatedFooter: View {
     }
 }
 
-// Shared reader controls for font scale and forced dark/system appearance.
+// Shared reader controls for font scale and refresh.
 struct ReaderToolbar: ToolbarContent {
     @Binding var displayFontScale: Double
-    @Binding var isDarkModeEnabled: Bool
     let isLoading: Bool
     let refreshLabel: LocalizedStringResource
     let onRefresh: () -> Void
@@ -1201,15 +1253,6 @@ struct ReaderToolbar: ToolbarContent {
             .disabled(displayFontScale >= maximumFontScale)
             .accessibilityLabel("Increase text size")
 
-            Button {
-                isDarkModeEnabled.toggle()
-            } label: {
-                Image(systemName: isDarkModeEnabled ? "sun.max.fill" : "moon.stars.fill")
-            }
-            .accessibilityLabel(
-                isDarkModeEnabled ? "Use System Appearance" : "Turn On Dark Mode"
-            )
-
         }
     }
 }
@@ -1222,6 +1265,7 @@ private struct CachedSearchListings {
     let magistrateJudges: [Judge]
     let localRules: [CourtRule]
     let ecfRules: [CourtRule]
+    let rulings: [CourtRuling]
 }
 
 // Represents a parsed notice or news item; the generated id supports SwiftUI row identity.
@@ -1287,6 +1331,7 @@ enum CourtRulesService {
     }
 }
 
+// # HTMLPageCache
 // Stores downloaded court HTML in memory and in the app cache directory.
 // Fresh entries last five minutes; stale entries are used as a fallback if a refresh fails.
 private actor HTMLPageCache {
@@ -1411,6 +1456,7 @@ private enum CourtPostService {
         let magistrateJudgesURL = try makeURL(magistrateJudgesPageAddress)
         let localRulesURL = try makeURL(localRulesPageAddress)
         let ecfRulesURL = try makeURL(ecfRulesPageAddress)
+        let rulings = try await fetchCachedRulings()
 
         async let noticeHTML = pageCache.html(for: noticeURL, allowingStale: true)
         async let newsHTML = pageCache.html(for: newsURL, allowingStale: true)
@@ -1438,7 +1484,8 @@ private enum CourtPostService {
                 sortJudges(try parseJudges(from: $0, baseURL: magistrateJudgesURL))
             } ?? [],
             localRules: try cachedHTML.4.map { try parseRules(from: $0, baseURL: localRulesURL) } ?? [],
-            ecfRules: try cachedHTML.5.map { try parseRules(from: $0, baseURL: ecfRulesURL) } ?? []
+            ecfRules: try cachedHTML.5.map { try parseRules(from: $0, baseURL: ecfRulesURL) } ?? [],
+            rulings: rulings
         )
     }
 
@@ -1447,8 +1494,15 @@ private enum CourtPostService {
         async let newsSucceeded = preload { try await fetchNewsEvents(forceRefresh: true) }
         async let judgesSucceeded = preload { try await fetchJudges(forceRefresh: true) }
         async let rulesSucceeded = preload { try await fetchRules(forceRefresh: true) }
+        async let rulingsSucceeded = preload { try await fetchRulings(forceRefresh: true) }
 
-        let results = await [noticeSucceeded, newsSucceeded, judgesSucceeded, rulesSucceeded]
+        let results = await [
+            noticeSucceeded,
+            newsSucceeded,
+            judgesSucceeded,
+            rulesSucceeded,
+            rulingsSucceeded
+        ]
         return results.filter { !$0 }.count
     }
 
@@ -1910,6 +1964,139 @@ private enum RuleParsingError: Error {
     case invalidLink
 }
 
+struct CourtRuling: Identifiable, Sendable {
+    let title: String
+    let postingDate: String
+    let caseNumber: String?
+    let pdfURL: URL
+
+    var id: URL { pdfURL }
+}
+
+enum CourtRulingsService {
+    static func fetchRulings(forceRefresh: Bool = false) async throws -> [CourtRuling] {
+        try await CourtPostService.fetchRulings(forceRefresh: forceRefresh)
+    }
+}
+
+private enum CourtRulingParsingError: Error {
+    case noRulingsFound
+    case malformedRuling
+    case invalidPDFLink
+}
+
+private extension CourtPostService {
+    static let rulingsPageAddress = "https://nysd.uscourts.gov/cases/rulings-of-special-interest"
+    static let rulingRowPattern =
+        #"<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\brow\s+ruling\b[^"']*["'])[^>]*>(.*?)</div\s*>\s*</span\s*>\s*</div\s*>\s*</div\s*>"#
+
+    static func fetchCachedRulings() async throws -> [CourtRuling] {
+        var rulings: [CourtRuling] = []
+        var seenPDFURLs = Set<URL>()
+
+        for pageNumber in 0...2 {
+            let address = "\(rulingsPageAddress)?page=\(pageNumber)"
+            let pageURL = try makeURL(address)
+
+            do {
+                guard let html = try await pageCache.html(for: pageURL, allowingStale: true) else {
+                    continue
+                }
+                let pageRulings = try parseRulings(from: html, baseURL: pageURL)
+                for ruling in pageRulings where seenPDFURLs.insert(ruling.pdfURL).inserted {
+                    rulings.append(ruling)
+                }
+            } catch {
+                continue
+            }
+        }
+
+        return rulings
+    }
+
+    static func fetchRulings(forceRefresh: Bool = false) async throws -> [CourtRuling] {
+        var rulings: [CourtRuling] = []
+        var seenPDFURLs = Set<URL>()
+
+        for pageNumber in 0...2 {
+            let address = "\(rulingsPageAddress)?page=\(pageNumber)"
+            let pageURL = try makeURL(address)
+
+            do {
+                let html = try await fetchHTML(from: pageURL, forceRefresh: forceRefresh)
+                let pageRulings = try parseRulings(from: html, baseURL: pageURL)
+
+                for ruling in pageRulings where seenPDFURLs.insert(ruling.pdfURL).inserted {
+                    rulings.append(ruling)
+                }
+            } catch CourtRulingParsingError.noRulingsFound {
+                continue
+            } catch {
+                continue
+            }
+        }
+
+        guard !rulings.isEmpty else {
+            throw CourtRulingParsingError.noRulingsFound
+        }
+
+        return rulings
+    }
+
+    static func parseRulings(from html: String, baseURL: URL) throws -> [CourtRuling] {
+        let rows = try captures(of: rulingRowPattern, in: html)
+        guard !rows.isEmpty else {
+            throw CourtRulingParsingError.noRulingsFound
+        }
+
+        return try rows.map { row in
+            guard let rawTitle = try firstCapture(
+                    of: #"<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bview-ruling-title\b[^"']*["'])[^>]*>(.*?)</div\s*>"#,
+                    in: row
+                  ),
+                  let rawDate = try firstCapture(
+                    of: #"<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bview-ruling-date\b[^"']*["'])[^>]*>(.*?)</div\s*>"#,
+                    in: row
+                  ),
+                  let rawPDFPath = try firstCapture(
+                    of: #"<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>"#,
+                    in: row
+                  ) else {
+                throw CourtRulingParsingError.malformedRuling
+            }
+
+            let title = try plainText(from: rawTitle)
+            let dateWithoutCaseNumber = try replacingMatches(
+                of: #"<p\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bruling-code\b[^"']*["'])[^>]*>.*?</p\s*>"#,
+                in: rawDate,
+                with: ""
+            )
+            let postingDate = try plainText(from: dateWithoutCaseNumber)
+            let rawCaseNumber = try firstCapture(
+                of: #"<p\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bruling-code\b[^"']*["'])[^>]*>(.*?)</p\s*>"#,
+                in: rawDate
+            )
+            let caseNumber = try rawCaseNumber.map { try plainText(from: $0) }
+                .flatMap { $0.isEmpty ? nil : $0 }
+            let decodedPDFPath = try decodeEntities(in: rawPDFPath)
+            guard !title.isEmpty,
+                  !postingDate.isEmpty,
+                  let pdfURL = URL(string: decodedPDFPath, relativeTo: baseURL)?.absoluteURL,
+                  pdfURL.pathExtension.lowercased() == "pdf" else {
+                throw CourtRulingParsingError.invalidPDFLink
+            }
+
+            return CourtRuling(
+                title: title,
+                postingDate: postingDate,
+                caseNumber: caseNumber,
+                pdfURL: pdfURL
+            )
+        }
+    }
+}
+
 #Preview {
     ContentView()
+        .environmentObject(QuickActionSceneDelegate())
 }

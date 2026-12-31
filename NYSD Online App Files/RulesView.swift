@@ -4,7 +4,6 @@ import SwiftUI
 struct RulesView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("noticeDisplayFontScale") private var displayFontScale = 1.0
-    @Binding var isDarkModeEnabled: Bool
     @State private var localRules: [CourtRule] = []
     @State private var ecfRules: [CourtRule] = []
     @State private var lastUpdated: Date?
@@ -68,11 +67,10 @@ struct RulesView: View {
                 }
             }
             .navigationTitle("Rules")
-            // The shared toolbar provides text sizing and appearance controls.
+            // The shared toolbar provides text sizing and refresh controls.
             .toolbar {
                 ReaderToolbar(
                     displayFontScale: $displayFontScale,
-                    isDarkModeEnabled: $isDarkModeEnabled,
                     isLoading: isLoading,
                     refreshLabel: "Refresh rules"
                 ) {
@@ -152,6 +150,7 @@ private struct CourtRuleRow: View {
         }
     }
 }
+
 #Preview {
     ContentView()
 }

@@ -1,5 +1,41 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<dict/>
+<dict>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>book.closed</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Local Rules</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.ernie.NYSDOnlineApp.localRules</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>doc.text.magnifyingglass</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Rulings of Interest</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.ernie.NYSDOnlineApp.rulingsOfInterest</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>person.3</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Judges</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.ernie.NYSDOnlineApp.judges</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>doc.text</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Notice to the Bar</string>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.ernie.NYSDOnlineApp.notices</string>
+		</dict>
+	</array>
+</dict>
 </plist>
